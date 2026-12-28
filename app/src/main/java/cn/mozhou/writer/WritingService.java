@@ -85,7 +85,7 @@ public final class WritingService extends Service implements Engine.Host {
             if(!settings.persistentNotification())finishMonitor();return settings.persistentNotification()?START_STICKY:START_NOT_STICKY;
         }
         boolean single=intent!=null&&intent.hasExtra("single")?intent.getBooleanExtra("single",false):runtime.getBoolean("single",false);
-        cancelled=false;closing=false;pauseReason="用户暂停";book=null;streaming=true;structured=true;running=true;activeId=id;api=new Api();phase="准备写作";taskStarted=System.currentTimeMillis();requestActive=false;
+        cancelled=false;closing=false;pauseReason="用户暂停";book=null;mode=new Api.Mode();running=true;activeId=id;api=new Api();phase="准备写作";taskStarted=System.currentTimeMillis();requestActive=false;
         runtime.edit().putString("lastId",id).putBoolean("single",single).putBoolean("resume",true).commit();
         configureRoot(true);holdWake();
         thread=new Thread(()->{
@@ -111,20 +111,20 @@ public final class WritingService extends Service implements Engine.Host {
     private synchronized void releaseWake(){if(wake!=null&&wake.isHeld())wake.release();}
     private String safe(Exception e){if(e instanceof JSONException)return "模型返回的数据格式不正确；当前阶段未提交。";return e.getMessage()==null?"写作意外中断，请重试。":e.getMessage();}
     @Override public boolean cancelled(){return cancelled;}
-    private boolean streaming=true,structured=true;
+    private Api.Mode mode=new Api.Mode();
     @Override public String request(String system,String user,int max)throws Exception{
         for(int attempt=0;attempt<3;attempt++){
             if(cancelled)throw new InterruptedException();
             if(book.optInt("calls")>=book.optInt("budget"))throw new Exception("已达到本书 API 调用次数上限。请在作品设置中增加上限后继续。次数上限并非金额上限。");
             book.put("calls",book.optInt("calls")+1);requestStart=SystemClock.elapsedRealtime();received=0;thinking=0;requestActive=true;
-            phase=streaming?"正在连接（优先流式）":"兼容模式：等待完整响应";checkpoint(book);
+            phase=mode.streaming?"正在连接（优先流式）":"兼容模式：等待完整响应";checkpoint(book);
             try{
-                Api.Result r=api.call(settings.request(),system,user,max,streaming,structured,new StreamReply.Observer(){public void update(int text,int reasoning){received=text;thinking=reasoning;}public void mode(boolean actualStream){phase=actualStream?"流式接收中":"兼容模式：等待完整响应";}});
+                Api.Result r=api.call(settings.request(),system,user,max,mode.streaming,mode.structured,new StreamReply.Observer(){public void update(int text,int reasoning){received=text;thinking=reasoning;}public void mode(boolean actualStream){phase=actualStream?"流式接收中":"兼容模式：等待完整响应";}});
                 requestActive=false;phase="正在校验本阶段输出";book.put("tokens",book.optLong("tokens")+r.tokens);checkpoint(book);return r.text;
             }catch(Api.Failure e){
                 requestActive=false;if(!e.retryable||attempt==2)throw e;
-                if(e.jsonUnsupported||e.streamUnsupported){if(e.jsonUnsupported)structured=false;if(e.streamUnsupported)streaming=false;
-                    phase="切换兼容模式后重试";Book.log(book,"模型不支持当前响应参数，切换兼容模式重试；计入调用上限。");checkpoint(book);continue;}
+                if(mode.adapt(e)){
+                    phase="切换兼容模式后重试";Book.log(book,e.streamOverflow?"流式协议数据超过接收边界，自动切换完整响应模式重试；可能再次计费，计入调用上限。":"模型不支持当前响应参数，切换兼容模式重试；计入调用上限。");checkpoint(book);continue;}
                 int delay=attempt==0?3:9;phase=delay+"秒后重试";
                 Book.log(book,e.getMessage()+" 将于 "+delay+" 秒后重试；重试计入调用上限。");checkpoint(book);Thread.sleep(delay*1000L);
             }finally{requestActive=false;}

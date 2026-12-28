@@ -10,10 +10,22 @@ public final class Api {
     public static final class Failure extends Exception {
         public final boolean retryable;
         public final String detail;
-        public final boolean jsonUnsupported,streamUnsupported;
+        public final boolean jsonUnsupported,streamUnsupported,streamOverflow;
         Failure(String message,boolean retryable){this(message,retryable,"");}
         Failure(String message,boolean retryable,String detail){this(message,retryable,detail,false,false);}
-        Failure(String message,boolean retryable,String detail,boolean jsonUnsupported,boolean streamUnsupported){super(message);this.retryable=retryable;this.detail=detail;this.jsonUnsupported=jsonUnsupported;this.streamUnsupported=streamUnsupported;}
+        Failure(String message,boolean retryable,String detail,boolean jsonUnsupported,boolean streamUnsupported){this(message,retryable,detail,jsonUnsupported,streamUnsupported,false);}
+        private Failure(String message,boolean retryable,String detail,boolean jsonUnsupported,boolean streamUnsupported,boolean streamOverflow){super(message);this.retryable=retryable;this.detail=detail;this.jsonUnsupported=jsonUnsupported;this.streamUnsupported=streamUnsupported;this.streamOverflow=streamOverflow;}
+        static Failure streamLimit(String message){return new Failure(message,true,"",false,false,true);}
+    }
+    /** Shared by the writing service and transport tests; no retry or budget is implicit here. */
+    public static final class Mode {
+        public boolean streaming=true,structured=true;
+        public boolean adapt(Failure failure){
+            if(!failure.retryable)return false;boolean changed=false;
+            if((failure.streamUnsupported||failure.streamOverflow)&&streaming){streaming=false;changed=true;}
+            if(failure.jsonUnsupported&&structured){structured=false;changed=true;}
+            return changed;
+        }
     }
     public static final class Result {
         public final String text;public final long tokens;
