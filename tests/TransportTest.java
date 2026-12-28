@@ -77,6 +77,12 @@ public final class TransportTest {
         contentType="text/event-stream";response="data: "+StreamingRuntimeTest.chunk(StreamLimitsTest.repeat("x",65536),null,null)+"\n\n";response=StreamLimitsTest.repeat(response,17)+"data: [DONE]\n\n";
         try{new Api().call(request,"JSON","JSON",8192,true,true,null);throw new AssertionError("actual excess text must fail");}
         catch(Api.Failure f){check(!f.streamOverflow&&!f.retryable,"real output overflow is never mistaken for protocol overhead");}
+        response=StreamingRuntimeTest.event(StreamingRuntimeTest.chunk("{\"text\":\"unfinished",null,"length"))+StreamingRuntimeTest.event(new JSONObject().put("choices",new JSONArray()).put("usage",new JSONObject().put("total_tokens",19)))+"data: [DONE]\n\n";
+        try{new Api().call(request,"JSON","JSON",8192,true,true,null);throw new AssertionError("length finish must not return partial text");}
+        catch(Api.Failure f){check(f.outputTruncated&&!f.retryable&&!f.streamOverflow&&f.tokens==19,"stream truncation exposes known usage and a dedicated recovery signal without partial commit");}
+        contentType="application/json";response="{\"choices\":[{\"finish_reason\":\"length\",\"message\":{\"content\":\"partial\"}}],\"usage\":{\"total_tokens\":23}}";
+        try{new Api().call(request,"JSON","JSON",8192,false,true,null);throw new AssertionError("complete envelope with truncated output must fail");}
+        catch(Api.Failure f){check(f.outputTruncated&&f.tokens==23&&!new Api.Mode().adapt(f),"non-stream truncation uses same stage recovery, preserving usage and response mode");}
         System.out.println("PASS: "+assertions+" transport assertions against the actual Api.java; exact HTTPS endpoint, POST, Authorization header, payload and HTTP401 handling. No network request or real credential used.");
     }
 }
