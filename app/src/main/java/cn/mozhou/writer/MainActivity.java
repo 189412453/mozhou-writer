@@ -1,0 +1,249 @@
+package cn.mozhou.writer;
+
+import android.Manifest;
+import android.app.*;
+import android.content.*;
+import android.content.res.ColorStateList;
+import android.graphics.Color;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
+import android.net.Uri;
+import android.os.*;
+import android.text.InputType;
+import android.view.*;
+import android.widget.*;
+import org.json.*;
+import java.io.*;
+import java.text.SimpleDateFormat;
+import java.util.*;
+
+public final class MainActivity extends Activity {
+    private static final int BG=0xFFF6F7F0, INK=0xFF23392F, GREEN=0xFF356954, MUTED=0xFF6C7D70, CARD=0xFFE9EFE4;
+    private LinearLayout shell,body,nav;
+    private ScrollView scroll;
+    private Store store;private Settings settings;
+    private String tab="作品";private String page="";
+    private TextView live;
+    private boolean received, testing;
+    private String pendingExport;
+    private JSONObject selected()throws Exception {String id=settings.selected();if(id.isEmpty())throw new Exception("请先选择或创建一部作品。");return store.load(id);}
+    private final BroadcastReceiver receiver=new BroadcastReceiver(){@Override public void onReceive(Context c,Intent i){
+        if(live!=null){try{JSONObject b=selected();live.setText(status(b));}catch(Exception ignored){}}
+        if(!WritingService.running&&page.isEmpty()&&"工作台".equals(tab))show();
+    }};
+    @Override public void onCreate(Bundle state){
+        super.onCreate(state);store=new Store(this);settings=new Settings(this);
+        if(state!=null){tab=state.getString("tab","作品");pendingExport=state.getString("pendingExport");}
+        getWindow().setStatusBarColor(BG);getWindow().setNavigationBarColor(BG);
+        IntentFilter f=new IntentFilter(WritingService.CHANGE);if(Build.VERSION.SDK_INT>=33)registerReceiver(receiver,f,Context.RECEIVER_NOT_EXPORTED);else registerReceiver(receiver,f);received=true;
+        show();String warning=getSharedPreferences("health",0).getString("error","");if(!warning.isEmpty())alert("存储提醒",warning);
+    }
+    @Override protected void onSaveInstanceState(Bundle b){super.onSaveInstanceState(b);b.putString("tab",tab);if(pendingExport!=null)b.putString("pendingExport",pendingExport);}
+    @Override public void onDestroy(){if(received)unregisterReceiver(receiver);super.onDestroy();}
+    private int dp(float n){return (int)(getResources().getDisplayMetrics().density*n+.5f);}
+    private GradientDrawable bg(int color,int radius,boolean border){GradientDrawable d=new GradientDrawable();d.setColor(color);d.setCornerRadius(dp(radius));if(border)d.setStroke(dp(1),0xFFCED8C7);return d;}
+    private LinearLayout column(){LinearLayout l=new LinearLayout(this);l.setOrientation(LinearLayout.VERTICAL);return l;}
+    private TextView text(LinearLayout parent,String value,int size,int color,boolean bold){TextView t=new TextView(this);t.setText(value);t.setTextSize(size);t.setTextColor(color);t.setLineSpacing(dp(4),1.05f);if(bold)t.setTypeface(Typeface.DEFAULT,Typeface.BOLD);LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(-1,-2);p.bottomMargin=dp(10);parent.addView(t,p);return t;}
+    private void label(String s){text(body,s,15,MUTED,false);}
+    private LinearLayout card(){LinearLayout l=column();l.setPadding(dp(18),dp(18),dp(18),dp(14));l.setBackground(bg(CARD,18,true));LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(-1,-2);p.bottomMargin=dp(16);body.addView(l,p);return l;}
+    private Button button(LinearLayout parent,String value,boolean primary,Runnable action){
+        Button b=new Button(this);b.setText(value);b.setTextSize(15);b.setAllCaps(false);b.setMinHeight(dp(48));b.setTextColor(primary?Color.WHITE:GREEN);
+        b.setBackgroundTintList(ColorStateList.valueOf(primary?GREEN:0xFFDDE7D8));b.setPadding(dp(12),dp(8),dp(12),dp(8));
+        LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(-1,-2);p.topMargin=dp(4);p.bottomMargin=dp(6);parent.addView(b,p);b.setOnClickListener(v->{try{action.run();}catch(Exception e){error(e);}});return b;
+    }
+    private EditText field(LinearLayout parent,String label,String value,String hint,boolean multiline,boolean numeric){
+        text(parent,label,14,INK,true);EditText e=new EditText(this);e.setTextSize(16);e.setTextColor(INK);e.setHintTextColor(MUTED);e.setHint(hint);e.setText(value);
+        e.setInputType(numeric?InputType.TYPE_CLASS_NUMBER:InputType.TYPE_CLASS_TEXT|(multiline?InputType.TYPE_TEXT_FLAG_MULTI_LINE|InputType.TYPE_TEXT_FLAG_CAP_SENTENCES:InputType.TYPE_TEXT_FLAG_CAP_SENTENCES));
+        e.setSingleLine(!multiline);e.setGravity(Gravity.TOP);if(multiline){e.setMinLines(4);e.setMaxLines(10);}e.setPadding(dp(12),dp(12),dp(12),dp(12));e.setBackground(bg(Color.WHITE,10,true));
+        LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(-1,-2);p.bottomMargin=dp(18);parent.addView(e,p);return e;
+    }
+    private String value(EditText e){return e.getText().toString().trim();}
+    private int number(EditText e,int min,int max)throws Exception{try{int n=Integer.parseInt(value(e));if(n>=min&&n<=max)return n;}catch(Exception ignored){}throw new Exception("数值需在 "+min+"—"+max+" 之间。");}
+    private void error(Exception e){alert("需要处理",e instanceof JSONException?"作品或模型返回的数据格式不正确。请保留备份后重试。":e.getMessage()==null?"操作未完成。":e.getMessage());}
+    private void alert(String title,String msg){new AlertDialog.Builder(this).setTitle(title).setMessage(msg).setPositiveButton("知道了",null).show();}
+    private void toast(String s){Toast.makeText(this,s,Toast.LENGTH_SHORT).show();}
+    private boolean idle(){if(WritingService.running){toast("请先暂停写作，等待当前任务结束。");return false;}return true;}
+    private void go(String t){tab=t;page="";show();}
+    private void frame(String title,String eyebrow){
+        live=null;shell=column();shell.setBackgroundColor(BG);setContentView(shell);
+        shell.setOnApplyWindowInsetsListener((v,insets)->{android.graphics.Insets edge=Build.VERSION.SDK_INT>=30?insets.getInsets(WindowInsets.Type.systemBars()|WindowInsets.Type.displayCutout()):null;
+            int top=edge==null?insets.getSystemWindowInsetTop():edge.top,bottom=edge==null?insets.getSystemWindowInsetBottom():edge.bottom;
+            if(Build.VERSION.SDK_INT>=30&&insets.isVisible(WindowInsets.Type.ime()))bottom=Math.max(bottom,insets.getInsets(WindowInsets.Type.ime()).bottom);
+            v.setPadding(0,top,0,bottom);return insets;});
+        LinearLayout header=column();header.setPadding(dp(22),dp(18),dp(22),dp(2));shell.addView(header);
+        text(header,eyebrow,11,GREEN,true).setLetterSpacing(.13f);text(header,title,28,INK,true);
+        scroll=new ScrollView(this);scroll.setFillViewport(true);shell.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
+        body=column();body.setPadding(dp(20),dp(12),dp(20),dp(28));scroll.addView(body);
+        nav=new LinearLayout(this);nav.setPadding(dp(6),dp(8),dp(6),dp(6));nav.setBackgroundColor(0xFFEDF2E8);shell.addView(nav);
+        for(String name:new String[]{"作品","工作台","说明","设置"}){
+            TextView t=new TextView(this);t.setText(name);t.setTextSize(15);t.setGravity(Gravity.CENTER);t.setPadding(0,dp(12),0,dp(12));t.setTextColor(name.equals(tab)?GREEN:MUTED);if(name.equals(tab))t.setTypeface(null,Typeface.BOLD);
+            nav.addView(t,new LinearLayout.LayoutParams(0,-2,1));t.setOnClickListener(v->{if(!page.isEmpty()&&(page.equals("new")||page.equals("edit")||page.equals("config")))new AlertDialog.Builder(this).setTitle("离开编辑页？").setMessage("尚未保存的输入会丢失，请先保存。")
+                .setNegativeButton("继续编辑",null).setPositiveButton("离开",(d,w)->go(name)).show();else go(name);});
+        }
+    }
+    private void show(){page="";try{switch(tab){case "工作台":workspace();break;case "设置":settingsPage();break;case "说明":guide();break;default:books();}}catch(Exception e){frame("墨舟写作","MOZHOU / WRITE A WORLD");label(e.getMessage());button(body,"回到作品",false,()->go("作品"));}}
+    private void books()throws Exception{
+        frame("让故事，一直往前。","MOZHOU / YOUR WRITING DESK");
+        label("从一个念头，到一本完整的小说。\n由你定方向，让 AI 逐章写作、检查与修订。");
+        button(body,"＋  开始新作品",true,()->{if(idle())newBook();});
+        List<JSONObject> all=store.list();if(all.isEmpty()){
+            LinearLayout c=card();text(c,"第一本故事，从这里开始",21,INK,true);text(c,"先在「设置」填写 API Key 和模型 ID，再写下题材、人物、冲突与想要的结局。",15,MUTED,false);
+            button(c,"配置豆包 API",false,()->go("设置"));
+        }
+        for(JSONObject b:all){LinearLayout c=card();text(c,b.optString("title"),21,INK,true);
+            text(c,Book.completed(b)+" / "+b.optInt("count")+" 章  ·  "+Book.chars(b)+" 字  ·  "+displayStatus(b),13,MUTED,false);
+            String p=b.optString("premise");text(c,p.length()>95?p.substring(0,95)+"…":p,15,INK,false);
+            button(c,"打开作品",false,()->{settings.select(b.optString("id"));go("工作台");});}
+        button(body,"导入作品备份（JSON）",false,()->{if(idle()){Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT).setType("*/*").addCategory(Intent.CATEGORY_OPENABLE);startActivityForResult(i,102);}});
+    }
+    private String displayStatus(JSONObject b){String s=b.optString("status");return "运行中".equals(s)&&!WritingService.running?"已中断，可继续":s;}
+    private String status(JSONObject b){return displayStatus(b)+"\n"+b.optString("step")+"\n完成 "+Book.completed(b)+" / "+b.optInt("count")+" 章 · "+Book.chars(b)+" 字\n已用 API 调用 "+b.optInt("calls")+" / "+b.optInt("budget")+" 次 · 已回报 Token "+b.optLong("tokens");}
+    private void newBook(){
+        page="new";frame("开始新作品","A NEW STORY / 01");
+        EditText premise=field(body,"你想写一个怎样的故事？","","题材、主角、主要冲突、时代背景、想要的结局……越具体越好。",true,false);
+        EditText style=field(body,"文风与避雷要求","自然、清楚的中文；用动作和对话呈现人物；减少空泛议论、机械排比和重复套话。","可以补充叙述视角、节奏、对话习惯、不要出现的设定。",true,false);
+        EditText count=field(body,"总章节数（1—300）","20","20",false,true);
+        EditText words=field(body,"每章目标字数（500—5000，实际会浮动）","2000","2000",false,true);
+        EditText budget=field(body,"API 调用次数上限（包含重试，不是金额上限）","200","200",false,true);
+        label("通常每章需要 5—8 次请求，另有设定、大纲与完结检查。建议先用 2—3 章试写，确认效果和费用，再创建长篇。小说与设定会发送给你配置的 API 服务。");
+        button(body,"创建作品",true,()->{try{
+            if(value(premise).length()<10)throw new Exception("请至少写10个字，说明小说的主要要求。");
+            int n=number(count,1,300),w=number(words,500,5000),budgetValue=number(budget,5,10000);
+            JSONObject b=Book.create(value(premise),value(style),n,w,budgetValue);store.save(b);settings.select(b.getString("id"));go("工作台");
+        }catch(Exception e){error(e);}});
+        button(body,"返回作品",false,()->go("作品"));
+    }
+    private void workspace()throws Exception{
+        JSONObject b=selected();frame(b.optString("title"),"STORY IN PROGRESS / WORKSPACE");
+        LinearLayout c=card();live=text(c,status(b),16,INK,true);
+        ProgressBar progress=new ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal);progress.setMax(b.optInt("count"));progress.setProgress(Book.completed(b));progress.setProgressTintList(ColorStateList.valueOf(GREEN));c.addView(progress,new LinearLayout.LayoutParams(-1,dp(12)));
+        if(b.has("error"))text(c,b.optString("error"),14,0xFF9A4A33,false);
+        if(WritingService.running){button(c,"暂停写作",true,()->{startService(new Intent(this,WritingService.class).setAction("pause"));toast("正在暂停，已完成阶段会保留。");});}
+        else if(!"已完结".equals(b.optString("status"))){
+            button(c,"自动写到全书结束",true,()->start(false));button(c,"只执行下一步",false,()->start(true));
+        }
+        button(body,"作品要求与设定",false,()->details());
+        button(body,"调整本书调用上限",false,()->budget());
+        button(body,"导出正文 / 备份作品",false,()->exports());
+        JSONArray cs=b.getJSONArray("chapters");text(body,"章节 · "+Book.completed(b)+" 已完成",20,INK,true);
+        if(cs.length()==0)label("开始后，AI 会先生成设定和全书大纲，再分卷细化章节。");
+        for(int i=0;i<cs.length();i++){
+            final int index=i;JSONObject chapter=cs.getJSONObject(i);LinearLayout card=card();
+            text(card,"第"+(i+1)+"章  "+chapter.optString("title"),17,INK,true);
+            text(card,chapter.optBoolean("done")?"已完成 · "+chapter.optString("text").length()+" 字":chapter.optString("text").isEmpty()?"已规划":"写作 / 检查中 · "+chapter.optString("text").length()+" 字",13,MUTED,false);
+            button(card,"阅读与检查记录",false,()->chapter(index));
+        }
+        if(!b.optString("audit").isEmpty()){LinearLayout report=card();text(report,"完结检查报告",20,INK,true);text(report,b.optString("audit"),15,INK,false).setTextIsSelectable(true);}
+        JSONArray logs=b.optJSONArray("log");if(logs!=null&&logs.length()>0){LinearLayout l=card();text(l,"最近记录",18,INK,true);
+            SimpleDateFormat f=new SimpleDateFormat("MM-dd HH:mm",Locale.CHINA);for(int i=logs.length()-1;i>=Math.max(0,logs.length()-6);i--){JSONObject row=logs.getJSONObject(i);text(l,f.format(new Date(row.optLong("time")))+"  "+row.optString("message"),13,MUTED,false);}}
+    }
+    private void start(boolean single){
+        try{
+            if(!idle())return;JSONObject b=selected();if(settings.model().isEmpty()||settings.key().isEmpty())throw new Exception("请先在设置中保存 API Key 和模型 ID，并测试连接。");
+            if(Build.VERSION.SDK_INT>=33&&checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)!=android.content.pm.PackageManager.PERMISSION_GRANTED)requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS},12);
+            new AlertDialog.Builder(this).setTitle(single?"执行下一步":"开始自动写作")
+             .setMessage((single?"执行一个生成或检查阶段后暂停。":"将自动生成设定、大纲和全部章节，逐章检查修订，完成结尾。")+
+                "\n\n本书最多调用 "+b.optInt("budget")+" 次，目前已调用 "+b.optInt("calls")+" 次。每次按你的 API 账号计费，次数上限不等于费用上限。首次写作建议先试写。\n\n锁屏后能否持续运行取决于系统后台限制；强制停止或重启后需手动继续。")
+             .setNegativeButton("取消",null).setPositiveButton("开始",(d,w)->{Intent i=new Intent(this,WritingService.class).putExtra("id",b.optString("id")).putExtra("single",single);startForegroundService(i);toast("写作任务已启动。");new Handler().postDelayed(()->{if(!isFinishing()&&page.isEmpty())show();},500);}).show();
+        }catch(Exception e){error(e);}
+    }
+    private void budget(){if(!idle())return;try{JSONObject b=selected();EditText e=new EditText(this);e.setInputType(InputType.TYPE_CLASS_NUMBER);e.setText(""+b.optInt("budget"));
+        AlertDialog d=new AlertDialog.Builder(this).setTitle("本书调用次数上限").setMessage("含重试；已用 "+b.optInt("calls")+" 次。这不是金额上限。请同时在火山方舟设置预算提醒或限额。").setView(e).setNegativeButton("取消",null).setPositiveButton("保存",null).create();
+        d.setOnShowListener(v->d.getButton(-1).setOnClickListener(w->{try{int n=number(e,5,10000);if(n<b.optInt("calls"))throw new Exception("不能小于已使用次数。");b.put("budget",n);store.save(b);d.dismiss();show();}catch(Exception ex){error(ex);}}));d.show();
+    }catch(Exception e){error(e);}}
+    private void details(){try{
+        JSONObject b=selected();page="details";frame("作品要求与设定","STORY BIBLE / CONTINUITY");
+        text(body,"创作要求",20,INK,true);text(body,b.optString("premise"),16,INK,false).setTextIsSelectable(true);
+        text(body,"文风约束",20,INK,true);text(body,b.optString("style"),16,INK,false).setTextIsSelectable(true);
+        text(body,"设定",20,INK,true);text(body,b.optString("bible").isEmpty()?"尚未生成":b.optString("bible"),15,INK,false).setTextIsSelectable(true);
+        text(body,"全书分卷",20,INK,true);JSONArray arcs=b.getJSONArray("arcs");for(int i=0;i<arcs.length();i++){JSONObject a=arcs.getJSONObject(i);LinearLayout c=card();text(c,"第"+(i+1)+"卷  "+a.optString("title"),18,INK,true);text(c,a.optString("goal"),15,INK,false);}
+        button(body,"返回工作台",false,()->go("工作台"));
+    }catch(Exception e){error(e);}}
+    private void chapter(int index){try{
+        JSONObject b=selected();JSONObject c=b.getJSONArray("chapters").getJSONObject(index);page="chapter";frame("第"+(index+1)+"章 "+c.optString("title"),"READ / REVIEW / REVISE");
+        label(c.optString("beats"));TextView t=text(body,c.optString("text").isEmpty()?"本章尚未生成正文。":c.optString("text"),18,INK,false);t.setLineSpacing(dp(9),1.15f);t.setTextIsSelectable(true);
+        button(body,"查看本章检查与记忆",false,()->alert("检查记录",(c.has("review")?"初次审校：\n"+c.optJSONObject("review").toString()+"\n\n":"")+(c.has("verified")?"复核：\n"+c.optJSONObject("verified")+"\n\n":"")+(c.has("recheck")?"二次复核：\n"+c.optJSONObject("recheck")+"\n\n":"")+"人物与故事记忆：\n"+c.optString("summary","尚未生成")));
+        int last=-1;JSONArray all=b.getJSONArray("chapters");for(int i=0;i<all.length();i++)if(!all.getJSONObject(i).optString("text").isEmpty())last=i;
+        if(last==index)button(body,"编辑本章",false,()->{if(idle())editChapter(index);});
+        else if(!c.optString("text").isEmpty())label("已有后续正文，本章提供阅读。为保持后文连贯，请在备份后整理修订；当前编辑入口用于最近生成的一章。");
+        button(body,"返回工作台",false,()->go("工作台"));
+    }catch(Exception e){error(e);}}
+    private void editChapter(int index){try{
+        JSONObject b=selected();JSONObject c=b.getJSONArray("chapters").getJSONObject(index);page="edit";frame("修订第"+(index+1)+"章","MANUAL EDIT / KEEP YOUR VOICE");
+        label("保存后会重新检查本章并更新故事记忆。初稿会保留。若你已逐字检查，也可选择“人工确认通过”。");
+        EditText e=field(body,"正文",c.optString("text"),"输入完整正文",true,false);e.setMaxLines(25);e.setMinLines(12);
+        button(body,"保存，并让 AI 重新检查",true,()->saveChapter(b,c,e,false));
+        button(body,"保存，并标记人工确认通过",false,()->new AlertDialog.Builder(this).setTitle("人工确认本章").setMessage("请确认你已经检查了正文、人物和时间线。继续后会跳过本章 AI 审校，重新生成故事记忆；这不代表自动检查通过。")
+            .setNegativeButton("继续编辑",null).setPositiveButton("我已检查",(d,w)->saveChapter(b,c,e,true)).show());
+        button(body,"取消编辑",false,()->chapter(index));
+    }catch(Exception ex){error(ex);}}
+    private void saveChapter(JSONObject b,JSONObject c,EditText e,boolean approved){try{
+        if(!idle())return;if(value(e).length()<200)throw new Exception("正文至少200字。");
+        c.put("text",value(e)).put("done",false);c.remove("summary");c.remove("review");c.remove("verified");c.remove("recheck");c.remove("repaired");c.remove("revised");
+        if(approved)c.put("review",new JSONObject().put("issues",new JSONArray()).put("human",true)).put("revised",true).put("verified",new JSONObject().put("ok",true).put("issues",new JSONArray()).put("human",true));
+        b.put("status","已暂停").put("audit","");b.remove("error");Book.log(b,approved?"用户人工确认最近章节":"用户修改最近章节，等待重新审校");store.save(b);go("工作台");
+    }catch(Exception ex){error(ex);}}
+    private void exports(){try{
+        JSONObject b=selected();new AlertDialog.Builder(this).setTitle("导出与备份").setItems(new String[]{"导出 TXT 正文","导出 Markdown 正文","备份整个作品（含设定与进度 JSON）"},(d,which)->{
+            try{JSONObject latest=selected();if(which==2&&WritingService.running){toast("请先暂停，再备份完整作品。");return;}
+                String name=latest.optString("title").replaceAll("[\\\\/:*?\"<>|]","_");if(name.length()>60)name=name.substring(0,60);
+                // Keep potentially large documents off savedInstanceState/Binder.
+                File file=new File(getCacheDir(),"export-"+UUID.randomUUID()+".tmp");String data=which==2?latest.toString(2):Book.export(latest,which==1);
+                try(FileOutputStream out=new FileOutputStream(file)){out.write(data.getBytes("UTF-8"));}pendingExport=file.getAbsolutePath();
+                Intent i=new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType(which==2?"application/json":"text/plain").putExtra(Intent.EXTRA_TITLE,name+(which==2?"-作品备份.json":which==1?".md":".txt"));startActivityForResult(i,101);
+            }catch(Exception e){error(e);}
+        }).show();
+    }catch(Exception e){error(e);}}
+    @Override protected void onActivityResult(int request,int result,Intent data){super.onActivityResult(request,result,data);
+        if(request==101){String path=pendingExport;pendingExport=null;if(result!=RESULT_OK||data==null||path==null){if(path!=null)new File(path).delete();return;}
+            new Thread(()->{try(InputStream in=new FileInputStream(path);OutputStream out=getContentResolver().openOutputStream(data.getData(),"wt")){if(out==null)throw new IOException("无法写入目标文件");byte[] buf=new byte[8192];int n;while((n=in.read(buf))!=-1)out.write(buf,0,n);runOnUiThread(()->toast("导出成功"));}
+            catch(Exception e){runOnUiThread(()->error(e));}finally{new File(path).delete();}},"mozhou-export").start();
+        }
+        if(request==102&&result==RESULT_OK&&data!=null){if(!idle())return;Uri uri=data.getData();new Thread(()->{
+            try{JSONObject b=new JSONObject(Api.read(getContentResolver().openInputStream(uri),30*1024*1024));validateBackup(b);b.put("id",UUID.randomUUID().toString()).put("status","已暂停");b.remove("error");Book.log(b,"从备份恢复为新作品");store.save(b);settings.select(b.getString("id"));runOnUiThread(()->{toast("备份已恢复，原作品不会被覆盖。");go("工作台");});}
+            catch(Exception e){runOnUiThread(()->error(e));}},"mozhou-import").start();}
+    }
+    private void validateBackup(JSONObject b)throws Exception{
+        if(b.optInt("schema")!=1||b.optInt("count")<1||b.optInt("count")>300||b.optInt("words")<500||b.optInt("words")>5000||b.optString("premise").isEmpty()||!(b.opt("chapters") instanceof JSONArray)||!(b.opt("arcs") instanceof JSONArray))throw new Exception("不是有效的墨舟作品备份。");
+        if(b.optInt("budget")<5||b.optInt("budget")>10000||b.optInt("calls")<0||b.optInt("calls")>10000)throw new Exception("备份调用上限无效。");
+        JSONArray cs=b.getJSONArray("chapters");if(cs.length()>b.optInt("count"))throw new Exception("备份章节数无效。");
+        int arcs=b.getJSONArray("arcs").length();if(arcs!=0&&arcs!=(b.optInt("count")+9)/10)throw new Exception("分卷数据不完整。");
+        if(cs.length()>0&&arcs==0)throw new Exception("备份缺少分卷数据。");
+        for(int i=0;i<cs.length();i++){JSONObject c=cs.getJSONObject(i);if(c.optInt("number")!=i+1||c.optString("title").isEmpty()||c.optString("beats").isEmpty()||(c.optBoolean("done")&&(c.optString("text").isEmpty()||c.optString("summary").isEmpty())))throw new Exception("章节数据缺失或顺序无效。");}
+    }
+    private void settingsPage(){
+        frame("把模型，接入书桌。","SETTINGS / API & UPDATES");
+        page="config";EditText base=field(body,"API 地址",settings.base(),Settings.DEFAULT_BASE,false,false);
+        EditText model=field(body,"模型 ID / 接入点 ID",settings.model(),"从火山方舟控制台复制，例如 ep-… 或模型 ID",false,false);
+        boolean has=false;try{has=!settings.key().isEmpty();}catch(Exception ex){label("已保存的 Key 无法解密，请重新填写。");}
+        EditText key=field(body,"API Key（仅本机加密保存）","",has?"已保存；留空保留原 Key":"粘贴你的火山方舟 API Key",false,false);key.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        EditText max=field(body,"单次输出 Token 上限（受模型限制）",""+settings.maxTokens(),"8192",false,true);
+        CheckBox thinking=new CheckBox(this);thinking.setText("显式关闭深度思考（仅支持该参数的模型）");thinking.setTextColor(INK);thinking.setChecked(settings.disableThinking());body.addView(thinking);
+        label("默认不发送 thinking 参数，兼容更多模型。若模型只输出思考没有正文，可勾选后测试；如提示参数不支持，请取消勾选。\n小说、设定及必要前文会发往上述 API 地址。Key 不写入导出文件、日志或仓库。请从官方控制台获取 Key，勿使用豆包聊天 App 的登录口令。");
+        EditText update=field(body,"应用内更新地址（HTTPS update.json）",settings.update(),"可留空；留空会明确显示未配置",false,false);
+        Runnable save=()->{try{if(!idle())return;settings.save(value(base),value(model),value(key),value(update),number(max,1024,32768),thinking.isChecked());key.setText("");key.setHint("已保存；留空保留原 Key");toast("设置已保存");}catch(Exception e){error(e);}};
+        button(body,"保存设置",true,save);
+        button(body,"保存并测试连接（会调用一次 API）",false,()->{
+            try{if(!idle()||testing)return;settings.save(value(base),value(model),value(key),value(update),number(max,1024,32768),thinking.isChecked());key.setText("");if(settings.key().isEmpty())throw new Exception("请先填写 API Key。");testing=true;toast("正在测试连接…");
+                new Thread(()->{try{Api.Result r=new Api().call(settings,"你是连接测试助手，只回复 OK。","请回复 OK。",256);runOnUiThread(()->alert("连接成功","模型已返回文本。\n本次服务端回报用量："+r.tokens+" Token。"));}
+                    catch(Exception e){runOnUiThread(()->error(e));}finally{testing=false;}},"mozhou-api-test").start();
+            }catch(Exception e){error(e);}});
+        LinearLayout c=card();text(c,"墨舟写作 1.0.0",20,INK,true);text(c,"检查更新前请先保存上方更新地址。下载后会校验 SHA-256、包名、版本和签名，由系统确认安装。",14,MUTED,false);
+        button(c,"检查更新",false,()->new Updater(this).check());button(c,"安装已下载更新",false,()->new Updater(this).installDownloaded());
+        button(c,"查看项目与版本",false,()->{try{startActivity(new Intent(Intent.ACTION_VIEW,Uri.parse("https://github.com/189412453/mozhou-writer")));}catch(Exception e){error(e);}});
+    }
+    private void guide(){
+        frame("从想法，到完结。","GUIDE / MAKE IT YOUR STORY");
+        String[][] steps={{"01  接入你的模型","设置 → API 地址、Key、已开通的模型 ID → 保存并测试。费用由你的火山方舟账户承担，与 ChatGPT 订阅分开。"},
+            {"02  写下具体要求","作品 → 开始新作品。描述主角想要什么、遇到什么阻碍、你喜欢的节奏、叙述视角和希望的结局。章节数与文风创建后固定。"},
+            {"03  自动完成全书","自动模式依次完成设定、全书分卷、每卷章节规划、初稿、检查、修订、复核、故事记忆和最终结局。单步模式每执行一个阶段就暂停，方便你先看效果。"},
+            {"04  发现问题会处理","检查关注人物称谓、时间线、物品去向、能力边界、重复剧情、套话与病句。复核不通过会再修订一次；仍有问题会暂停，避免反复消耗额度。你可以编辑最近一章或人工确认。"},
+            {"05  暂停与断点继续","每个已完成阶段都会保存。断网会有限重试；异常后暂停并显示原因。暂停中的请求可能已被服务端计费。强制停止或手机重启后，打开作品手动继续。"},
+            {"06  红米后台运行","在系统应用设置允许通知、后台运行和自启动，将电池策略设为允许后台活动，并可在最近任务中锁定。不同系统版本名称可能不同。系统仍可能终止任务；已保存进度可继续。长篇建议联网充电并定期查看。"},
+            {"07  用量与输出限制","调用次数是保险线，不是人民币预算。超时重试也可能计费，回报 Token 可能不含失败请求。请在模型服务商处设置额度/预算。正文被截断会暂停，可提高 Token 上限或减少每章字数；实际字数会浮动。"},
+            {"08  阅读、备份与更新","支持 TXT / Markdown 导出，JSON 备份含设定、正文和进度，不含 Key。卸载会丢失本机数据，请先备份。更新须联网，配置缺失、网络失败和最新版会分别显示。"},
+            {"09  关于文风与质量","文风约束和修订能减少套话，但不能保证没有所谓“AI 味”，也不能保证全书零矛盾。长篇使用设定、分卷和有限长度的前文摘要；很早的细节可能遗漏。完结检查审阅可见摘要及结尾，不代表逐字通读全书。出版前需要人工通读。"}};
+        for(String[] step:steps){LinearLayout c=card();text(c,step[0],19,INK,true);text(c,step[1],15,MUTED,false);}
+    }
+    @Override public void onBackPressed(){if(page.equals("edit")||page.equals("new")||page.equals("config")){new AlertDialog.Builder(this).setTitle("离开当前页面？").setMessage("请确认已保存输入。").setNegativeButton("留下",null).setPositiveButton("离开",(d,w)->go("作品")).show();}else if(!"作品".equals(tab)||!page.isEmpty())go("作品");else super.onBackPressed();}
+}
