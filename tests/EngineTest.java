@@ -46,8 +46,12 @@ public final class EngineTest {
         int drafts=f.drafts;f.failOn=-1;new Engine(f,b,8192,false).run();check(f.drafts==drafts+1,"resumed without regenerating first draft");
         b=book(1);f=new Fake(b);f.badPlan=true;try{new Engine(f,b,8192,false).run();throw new AssertionError("plan must fail");}catch(Exception expected){check(b.getJSONArray("chapters").length()==0,"invalid plan not committed");}
         f.badPlan=false;new Engine(f,b,8192,false).run();check(Book.completed(b)==1,"plan retry succeeds");
-        b=book(1);f=new Fake(b);f.invalid=true;try{new Engine(f,b,8192,false).run();throw new AssertionError("invalid json must fail");}catch(Exception expected){check(b.getString("bible").isEmpty(),"invalid json no partial setting");}
+        b=book(1);f=new Fake(b);f.invalid=true;new Engine(f,b,8192,true).run();
+        check(f.calls==2&&!b.getString("bible").isEmpty(),"invalid response retried once in the same stage");check(Book.completed(b)==0,"format retry does not skip stages");
         new Engine(f,b,8192,false).run();check(Book.completed(b)==1,"invalid response recoverable");
+        b=book(1);Fake alwaysInvalid=new Fake(b){@Override public String request(String system,String user,int max)throws Exception{calls++;return "{broken";}};
+        try{new Engine(alwaysInvalid,b,8192,false).run();throw new AssertionError("persistent invalid JSON must stop");}catch(Exception expected){check(expected.getMessage().contains("连续两次"),"bounded JSON retries explain failure");}
+        check(alwaysInvalid.calls==2&&b.getString("bible").isEmpty(),"persistent malformed response cannot commit partial setting");
         b=book(1);f=new Fake(b);f.badReview=true;new Engine(f,b,8192,false).run();check(f.finalChecks==2,"failed check causes one repair and recheck");check(Book.completed(b)==1,"repair completed");
         b=book(1);f=new Fake(b);f.badReview=true;f.repairFails=true;try{new Engine(f,b,8192,false).run();throw new AssertionError("unresolved issues must stop");}catch(Exception expected){check(expected.getMessage().contains("二次修订"),"persistent issues stop");}
         check(Book.completed(b)==0,"unreviewed text not marked done");check(f.finalChecks==2,"no unlimited repair loop");

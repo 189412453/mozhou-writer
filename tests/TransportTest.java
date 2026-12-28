@@ -5,7 +5,8 @@ import javax.net.ssl.*;
 import java.security.cert.Certificate;
 import org.json.*;
 public final class TransportTest {
-    static Connection last;static int status=200,assertions;
+    static Connection last;static int status=200,assertions;static boolean timeoutHeaders;
+    static String contentType="application/json",response="{\"choices\":[{\"finish_reason\":\"stop\",\"message\":{\"content\":\"OK\"}}],\"usage\":{\"total_tokens\":4}}",error="{\"error\":{\"code\":\"AuthenticationError\",\"message\":\"rejected unit-test-only-key\"}}";
     static void check(boolean result,String message){assertions++;if(!result)throw new AssertionError(message);}
     static class Connection extends HttpsURLConnection {
         final ByteArrayOutputStream body=new ByteArrayOutputStream();
@@ -13,9 +14,10 @@ public final class TransportTest {
         public void connect(){}public void disconnect(){}public boolean usingProxy(){return false;}
         public String getCipherSuite(){return "test";}public Certificate[] getLocalCertificates(){return null;}public Certificate[] getServerCertificates(){return null;}
         public OutputStream getOutputStream(){return body;}
-        public int getResponseCode(){return status;}
-        public InputStream getInputStream()throws IOException{return new ByteArrayInputStream("{\"choices\":[{\"finish_reason\":\"stop\",\"message\":{\"content\":\"OK\"}}],\"usage\":{\"total_tokens\":4}}".getBytes("UTF-8"));}
-        public InputStream getErrorStream(){return new ByteArrayInputStream("{\"error\":{\"code\":\"AuthenticationError\",\"message\":\"rejected unit-test-only-key\"}}".getBytes(java.nio.charset.StandardCharsets.UTF_8));}
+        public int getResponseCode()throws IOException{if(timeoutHeaders)throw new SocketTimeoutException();return status;}
+        public InputStream getInputStream()throws IOException{return new ByteArrayInputStream(response.getBytes("UTF-8"));}
+        public InputStream getErrorStream(){return new ByteArrayInputStream(error.getBytes(java.nio.charset.StandardCharsets.UTF_8));}
+        public String getContentType(){return contentType;}
         public String getHeaderField(String name){return "X-Request-Id".equals(name)?"test-request-id":null;}
     }
     public static void main(String[] args)throws Exception{
@@ -42,6 +44,25 @@ public final class TransportTest {
         status=401;
         try{new Api().call(new Settings("unit-test-only-key"),"test","OK",256);throw new AssertionError("must fail");}
         catch(Api.Failure f){check(!f.retryable,"no retry on authentication failure");check(f.getMessage().contains("AuthenticationError"),"upstream error code retained");check(!f.getMessage().contains("unit-test-only-key")&&!f.detail.contains("unit-test-only-key"),"upstream echoed credential hidden");check(f.detail.contains("rejected"),"test detail retains useful service reason");}
+        status=200;contentType="text/event-stream";
+        response="data: {\"choices\":[{\"delta\":{\"content\":\"{\\\"ok\\\":true}\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
+        int[] seen={0};ApiRequest request=new Settings("unit-test-only-key").request();
+        Api.Result stream=new Api().call(request,"Return JSON","JSON please",256,true,true,(text,thinking)->seen[0]=text);
+        check(new JSONObject(stream.text).getBoolean("ok")&&seen[0]==stream.text.length(),"advanced request receives SSE with real progress");
+        payload=new JSONObject(last.body.toString("UTF-8"));check(payload.getBoolean("stream")&&payload.getJSONObject("response_format").getString("type").equals("json_object"),"structured streaming request payload");
+        check(last.getRequestProperty("Accept").equals("text/event-stream"),"SSE accept header");
+        response="data: {\"choices\":[{\"delta\":{\"content\":\"partial\"},\"finish_reason\":null}]}\n\n";
+        try{new Api().call(request,"JSON","JSON",256,true,true,null);throw new AssertionError("partial stream must fail");}catch(Api.Failure f){check(f.retryable,"partial stream retryable without committing");}
+        status=400;contentType="application/json";error="{\"error\":{\"message\":\"unsupported response_format\"}}";
+        try{new Api().call(request,"JSON","JSON",256,true,true,null);throw new AssertionError("unsupported format must fail");}catch(Api.Failure f){check(f.jsonUnsupported&&f.retryable,"format compatibility signal");}
+        error="{\"error\":{\"message\":\"stream_options not supported\"}}";
+        try{new Api().call(request,"JSON","JSON",256,true,false,null);throw new AssertionError("unsupported stream must fail");}catch(Api.Failure f){check(f.streamUnsupported&&f.retryable,"stream compatibility signal");}
+        status=200;contentType="application/json";response="{\"choices\":[{\"finish_reason\":\"stop\",\"message\":{\"content\":\"{\\\"ok\\\":true}\"}}]}";
+        boolean[] actualStream={true};new Api().call(request,"JSON","JSON",256,true,true,new StreamReply.Observer(){public void update(int text,int thinking){}public void mode(boolean value){actualStream[0]=value;}});
+        check(!actualStream[0],"provider non-stream response reported honestly");check(last.getReadTimeout()==600000,"non-stream compatibility response gets full-response timeout");
+        timeoutHeaders=true;
+        try{new Api().call(request,"JSON","JSON",256,true,true,null);throw new AssertionError("header timeout must fail");}catch(Api.Failure f){check(f.retryable&&f.getMessage().contains("响应头超时")&&!f.getMessage().contains("连续3分钟"),"connect/header timeout distinguished from streaming idle");}
+        timeoutHeaders=false;
         System.out.println("PASS: "+assertions+" transport assertions against the actual Api.java; exact HTTPS endpoint, POST, Authorization header, payload and HTTP401 handling. No network request or real credential used.");
     }
 }
