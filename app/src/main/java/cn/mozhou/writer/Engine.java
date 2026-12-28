@@ -26,14 +26,16 @@ public final class Engine {
         check();
         String context="【创作要求】\n"+b.optString("premise")+"\n【文风约束】\n"+b.optString("style")+
             referenceContext()+"\n目标：全书"+b.optInt("count")+"章，每章约"+b.optInt("words")+"字。\n【本次任务】\n"+task;
-        String content=host.request(SYSTEM,context,maxTokens);check();
-        JSONObject r=parse(content);return r;
+        for(int attempt=0;attempt<2;attempt++){
+            String content=host.request(SYSTEM,context+(attempt==0?"":"\n上次响应格式无效。本次必须仅返回完整JSON对象，正文放入对应字符串字段，不要代码框或说明。"),maxTokens);check();
+            try{return parse(content);}catch(Exception malformed){
+                if(attempt==1)throw new Exception("模型连续两次未返回有效完整 JSON，当前阶段未提交。请检查输出上限或模型兼容性。",malformed);
+                Book.log(b,"模型输出格式不完整，正在重试当前阶段（1/1）；重试计入调用上限。");save(b.optString("step")+" · 格式重试1/1");check();
+            }
+        }
+        throw new Exception("模型响应无效。");
     }
-    public static JSONObject parse(String s)throws Exception{
-        s=s.trim();if(s.startsWith("```")){int p=s.indexOf('\n');int q=s.lastIndexOf("```");if(p>=0&&q>p)s=s.substring(p+1,q).trim();}
-        if(!s.startsWith("{")||!s.endsWith("}"))throw new Exception("模型未返回完整 JSON；进度已保留，请重试或更换模型。");
-        return new JSONObject(s);
-    }
+    public static JSONObject parse(String s)throws Exception{return JsonOutput.parse(s);}
     private static String required(JSONObject o,String key)throws Exception{
         Object v=o.opt(key);if(!(v instanceof String)||((String)v).trim().isEmpty())throw new Exception("模型响应缺少有效字段："+key);
         return ((String)v).trim();

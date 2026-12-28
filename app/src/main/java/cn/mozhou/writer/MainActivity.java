@@ -23,7 +23,11 @@ public final class MainActivity extends Activity {
     private ScrollView scroll;
     private Store store;private Settings settings;
     private String tab="作品";private String page="";
-    private TextView live;
+    private TextView live,rootInfo;
+    private java.util.function.Supplier<String[]> settingsFields;
+    private String[] savedSettingsFields;
+    private EditText settingsKeyInput;
+    private CheckBox persistentInput;
     private int chapterIndex=-1;
     private boolean received;private volatile boolean testing;
     private String pendingExport;
@@ -31,8 +35,10 @@ public final class MainActivity extends Activity {
     private JSONObject selected()throws Exception {String id=settings.selected();if(id.isEmpty())throw new Exception("请先选择或创建一部作品。");return store.load(id);}
     private final BroadcastReceiver receiver=new BroadcastReceiver(){@Override public void onReceive(Context c,Intent i){
         if(i.getBooleanExtra("referenceImported",false)&&"new".equals(page))try{referenceDraft=new JSONObject(Api.read(new FileInputStream(new File(getFilesDir(),"reference-draft.json")),24*1024*1024));if(referenceInfo!=null)referenceInfo.setText(referenceLabel());}catch(Exception ignored){}
-        if(live!=null){try{JSONObject b=selected();live.setText(status(b));}catch(Exception ignored){}}
-        if(!WritingService.running&&page.isEmpty()&&"工作台".equals(tab))show();
+        if(rootInfo!=null)rootInfo.setText(RootKeepAlive.status(MainActivity.this));
+        if(i.getBooleanExtra("notificationClosed",false)&&persistentInput!=null){persistentInput.setChecked(false);if(savedSettingsFields!=null&&savedSettingsFields.length>5)savedSettingsFields[5]="false";}
+        if(live!=null){try{if(WritingService.running&&WritingService.activeId.equals(settings.selected())&&!WritingService.liveText.isEmpty())live.setText(WritingService.liveText);else live.setText(status(selected()));}catch(Exception ignored){}}
+        if(i.getBooleanExtra("refresh",false)&&!WritingService.running&&page.isEmpty()&&"工作台".equals(tab))show();
     }};
     @Override public void onCreate(Bundle state){
         super.onCreate(state);store=new Store(this);settings=new Settings(this);
@@ -40,7 +46,7 @@ public final class MainActivity extends Activity {
         getWindow().setStatusBarColor(BG);getWindow().setNavigationBarColor(BG);
         IntentFilter f=new IntentFilter(WritingService.CHANGE);if(Build.VERSION.SDK_INT>=33)registerReceiver(receiver,f,Context.RECEIVER_NOT_EXPORTED);else registerReceiver(receiver,f);received=true;
         String restore=state==null?"":state.getString("page","");chapterIndex=state==null?-1:state.getInt("chapterIndex",-1);
-        if("new".equals(restore))newBook();else if("edit".equals(restore)&&chapterIndex>=0)editChapter(chapterIndex);else if("chapter".equals(restore)&&chapterIndex>=0)chapter(chapterIndex);else if("details".equals(restore))details();else show();String warning=getSharedPreferences("health",0).getString("error","");if(!warning.isEmpty())alert("存储提醒",warning);
+        if("new".equals(restore))newBook();else if("edit".equals(restore)&&chapterIndex>=0)editChapter(chapterIndex);else if("chapter".equals(restore)&&chapterIndex>=0)chapter(chapterIndex);else if("details".equals(restore))details();else show();String warning=getSharedPreferences("health",0).getString("error","");if(!warning.isEmpty())alert("存储提醒",warning);startMonitor(true);
     }
     @Override protected void onSaveInstanceState(Bundle b){super.onSaveInstanceState(b);b.putString("tab",tab);b.putString("page",page);b.putInt("chapterIndex",chapterIndex);if(pendingExport!=null)b.putString("pendingExport",pendingExport);}
     @Override public void onDestroy(){if(received)unregisterReceiver(receiver);super.onDestroy();}
@@ -68,7 +74,13 @@ public final class MainActivity extends Activity {
     private void toast(String s){Toast.makeText(this,s,Toast.LENGTH_SHORT).show();}
     private boolean idle(){if(WritingService.running){toast("请先暂停写作，等待当前任务结束。");return false;}return true;}
     private void go(String t){tab=t;page="";show();}
+    private boolean hasUnsavedInput(){
+        if("config".equals(page))return settingsFields!=null&&(!Arrays.equals(savedSettingsFields,settingsFields.get())||(settingsKeyInput!=null&&!value(settingsKeyInput).isEmpty()));
+        return "new".equals(page)||"edit".equals(page);
+    }
+    private void settingsSaved(){if(settingsFields!=null)savedSettingsFields=settingsFields.get();}
     private void frame(String title,String eyebrow){
+        settingsFields=null;savedSettingsFields=null;settingsKeyInput=null;rootInfo=null;persistentInput=null;
         live=null;shell=column();shell.setBackgroundColor(BG);setContentView(shell);
         shell.setOnApplyWindowInsetsListener((v,insets)->{android.graphics.Insets edge=Build.VERSION.SDK_INT>=30?insets.getInsets(WindowInsets.Type.systemBars()|WindowInsets.Type.displayCutout()):null;
             int top=edge==null?insets.getSystemWindowInsetTop():edge.top,bottom=edge==null?insets.getSystemWindowInsetBottom():edge.bottom;
@@ -81,7 +93,9 @@ public final class MainActivity extends Activity {
         nav=new LinearLayout(this);nav.setPadding(dp(6),dp(8),dp(6),dp(6));nav.setBackgroundColor(0xFFEDF2E8);shell.addView(nav);
         for(String name:new String[]{"作品","工作台","说明","设置"}){
             TextView t=new TextView(this);t.setText(name);t.setTextSize(15);t.setGravity(Gravity.CENTER);t.setPadding(0,dp(12),0,dp(12));t.setTextColor(name.equals(tab)?GREEN:MUTED);if(name.equals(tab))t.setTypeface(null,Typeface.BOLD);
-            nav.addView(t,new LinearLayout.LayoutParams(0,-2,1));t.setOnClickListener(v->{if(!page.isEmpty()&&(page.equals("new")||page.equals("edit")||page.equals("config")))new AlertDialog.Builder(this).setTitle("离开编辑页？").setMessage("尚未保存的输入会丢失，请先保存。")
+            nav.addView(t,new LinearLayout.LayoutParams(0,-2,1));t.setOnClickListener(v->{
+                if(name.equals(tab)&&(page.isEmpty()||"config".equals(page)))return;
+                if(hasUnsavedInput())new AlertDialog.Builder(this).setTitle("离开编辑页？").setMessage("尚未保存的输入会丢失，请先保存。")
                 .setNegativeButton("继续编辑",null).setPositiveButton("离开",(d,w)->go(name)).show();else go(name);});
         }
     }
@@ -116,7 +130,7 @@ public final class MainActivity extends Activity {
         EditText count=field(body,"总章节数（1—300）","20","20",false,true);
         EditText words=field(body,"每章目标字数（500—5000，实际会浮动）","2000","2000",false,true);
         EditText budget=field(body,"API 调用次数上限（包含重试，不是金额上限）","200","200",false,true);
-        label("通常每章需要 5—8 次请求，另有设定、大纲与完结检查。建议先用 2—3 章试写，确认效果和费用，再创建长篇。小说与设定会发送给你配置的 API 服务。");
+        label("通常每章需要 5—8 次请求，格式不正确时会对当前阶段最多再请求一次，另有设定、大纲与完结检查。建议先用 2—3 章试写，确认效果和费用，再创建长篇。小说与设定会发送给你配置的 API 服务。");
         button(body,"创建作品",true,()->{try{
             if(value(premise).length()<10)throw new Exception("请至少写10个字，说明小说的主要要求。");
             int n=number(count,1,300),w=number(words,500,5000),budgetValue=number(budget,5,10000);
@@ -155,7 +169,7 @@ public final class MainActivity extends Activity {
     private void start(boolean single){
         try{
             if(!idle())return;JSONObject b=selected();if(settings.model().isEmpty()||settings.key().isEmpty())throw new Exception("请先在设置中保存 API Key 和模型 ID，并测试连接。");
-            if(Build.VERSION.SDK_INT>=33&&checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)!=android.content.pm.PackageManager.PERMISSION_GRANTED)requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS},12);
+            if(!notificationsAllowed())toast("通知权限未开启，可在设置中开启实时进度通知。");
             new AlertDialog.Builder(this).setTitle(single?"执行下一步":"开始自动写作")
              .setMessage((single?"执行一个生成或检查阶段后暂停。":"将自动生成设定、大纲和全部章节，逐章检查修订，完成结尾。")+
                 referenceConsent(b)+"\n\n本书最多调用 "+b.optInt("budget")+" 次，目前已调用 "+b.optInt("calls")+" 次。每次按你的 API 账号计费，次数上限不等于费用上限。首次写作建议先试写。\n\n锁屏后能否持续运行取决于系统后台限制；强制停止或重启后需手动继续。")
@@ -242,6 +256,18 @@ public final class MainActivity extends Activity {
         if(cs.length()>0&&arcs==0)throw new Exception("备份缺少分卷数据。");
         for(int i=0;i<cs.length();i++){JSONObject c=cs.getJSONObject(i);if(c.optInt("number")!=i+1||c.optString("title").isEmpty()||c.optString("beats").isEmpty()||(c.optBoolean("done")&&(c.optString("text").isEmpty()||c.optString("summary").isEmpty())))throw new Exception("章节数据缺失或顺序无效。");}
     }
+    private boolean notificationsAllowed(){NotificationManager manager=getSystemService(NotificationManager.class);NotificationChannel channel=manager.getNotificationChannel("writing");return manager.areNotificationsEnabled()&&(channel==null||channel.getImportance()!=NotificationManager.IMPORTANCE_NONE);}
+    private void startMonitor(boolean ask){
+        if(!settings.persistentNotification())return;
+        if(Build.VERSION.SDK_INT>=33&&checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)!=android.content.pm.PackageManager.PERMISSION_GRANTED){
+            SharedPreferences notice=getSharedPreferences("notice",0);
+            if(ask&&!notice.getBoolean("asked",false)){notice.edit().putBoolean("asked",true).apply();requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS},13);}return;
+        }
+        try{startForegroundService(new Intent(this,WritingService.class).setAction("monitor"));}catch(Exception e){toast("常驻通知尚未启动，可在设置中重新开启。");}
+    }
+    private void backgroundSettingsChanged(){try{startForegroundService(new Intent(this,WritingService.class).setAction("configure"));}catch(Exception e){toast("后台设置已保存，重新打开应用后生效。");}}
+    @Override public void onRequestPermissionsResult(int request,String[] permissions,int[] grants){super.onRequestPermissionsResult(request,permissions,grants);if(request==13)startMonitor(false);}
+    @Override protected void onResume(){super.onResume();if(settings!=null)startMonitor(false);}
     private String appVersion(){try{return getPackageManager().getPackageInfo(getPackageName(),0).versionName;}catch(Exception e){return "未知版本";}}
     private void settingsPage(){
         frame("把模型，接入书桌。","SETTINGS / API & UPDATES");
@@ -255,17 +281,26 @@ public final class MainActivity extends Activity {
         CheckBox thinking=new CheckBox(this);thinking.setText("显式关闭深度思考（仅支持该参数的模型）");thinking.setTextColor(INK);thinking.setChecked(settings.disableThinking());body.addView(thinking);
         label("默认不发送 thinking 参数，兼容更多模型。若模型只输出思考没有正文，可勾选后测试；如提示参数不支持，请取消勾选。\n小说、设定及必要前文会发往上述 API 地址。Key 不写入导出文件、日志或仓库。请从官方控制台获取 Key，勿使用豆包聊天 App 的登录口令。");
         EditText update=field(body,"应用内更新地址（HTTPS update.json）",settings.update(),"可留空；留空会明确显示未配置",false,false);
+        CheckBox persistent=new CheckBox(this);persistent.setText("常驻实时进度通知（每秒刷新）");persistent.setTextColor(INK);persistent.setChecked(settings.persistentNotification());persistent.setId(0x0100f001);persistentInput=persistent;body.addView(persistent);
+        CheckBox root=new CheckBox(this);root.setText("Root 辅助保活（需 SukiSU Nova / su 授权）");root.setTextColor(INK);root.setChecked(settings.rootKeepAlive());root.setId(0x0100f002);body.addView(root);
+        text(body,notificationsAllowed()?"通知权限与进度频道已开启":"通知权限或进度频道未开启，请点击下方管理通知权限。",14,MUTED,false);
+        rootInfo=text(body,RootKeepAlive.status(this),14,MUTED,false);
+        label("保存后应用后台设置。Root 只为本应用配置电池白名单和活跃状态，不安装模块；开关关闭时撤销本应用添加的白名单。临时 Root 消失、系统强制停止或断网时仍可能中断；已保存阶段可继续。写作中通知显示真实阶段、请求用时及收到的字符数，暂停后保留通知，可从通知继续或关闭。");
+        button(body,"管理通知权限",false,()->startActivity(new Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(android.provider.Settings.EXTRA_APP_PACKAGE,getPackageName())));
+        button(body,"打开系统电池优化设置",false,()->startActivity(new Intent(android.provider.Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)));
+        settingsKeyInput=key;settingsFields=()->new String[]{value(base),value(model),value(max),value(update),Boolean.toString(thinking.isChecked()),Boolean.toString(persistent.isChecked()),Boolean.toString(root.isChecked())};settingsSaved();
         Runnable save=()->{try{
             if(!idle())return;if(testing)throw new Exception("正在测试连接，请等待结果后再保存。");
-            settings.save(value(base),value(model),value(key),value(update),number(max,1024,32768),thinking.isChecked());
-            key.setText("");keyInfo.setText(Credentials.mask(settings.key())+"\n本地保存、解密读取校验已通过；尚未验证服务端认证。");toast("设置已保存并校验");
+            settings.save(value(base),value(model),value(key),value(update),number(max,1024,32768),thinking.isChecked(),persistent.isChecked(),root.isChecked());
+            key.setText("");settingsSaved();backgroundSettingsChanged();keyInfo.setText(Credentials.mask(settings.key())+"\n本地保存、解密读取校验已通过；尚未验证服务端认证。");toast("设置已保存并校验");
         }catch(Exception e){error(e);}};
         button(body,"保存设置",true,save);
         button(body,"保存并测试连接（会调用一次 API）",false,()->{
             try{
                 if(!idle()||testing)return;
                 String entered=Credentials.key(value(key));
-                settings.save(value(base),value(model),entered,value(update),number(max,1024,32768),thinking.isChecked());
+                settings.save(value(base),value(model),entered,value(update),number(max,1024,32768),thinking.isChecked(),persistent.isChecked(),root.isChecked());
+                key.setText("");settingsSaved();backgroundSettingsChanged();
                 final ApiRequest request=settings.request();
                 if(!entered.isEmpty()&&!request.authorization().equals("Bearer "+entered))throw new Exception("本次读取的 Key 与刚输入的 Key 不一致，已停止请求。");
                 key.setText("");keyInfo.setText(request.keyLabel()+"\n本地读取已确认，正在验证此 Key 的模型调用…");testing=true;toast("正在测试连接…");
@@ -289,12 +324,12 @@ public final class MainActivity extends Activity {
             {"02  写下具体要求","作品 → 开始新作品。描述主角想要什么、遇到什么阻碍、你喜欢的节奏、叙述视角和希望的结局。章节数与文风创建后固定。"},
             {"03  自动完成全书","自动模式依次完成设定、全书分卷、每卷章节规划、初稿、检查、修订、复核、故事记忆和最终结局。单步模式每执行一个阶段就暂停，方便你先看效果。"},
             {"04  发现问题会处理","检查关注人物称谓、时间线、物品去向、能力边界、重复剧情、套话与病句。复核不通过会再修订一次；仍有问题会暂停，避免反复消耗额度。你可以编辑最近一章或人工确认。"},
-            {"05  暂停与断点继续","每个已完成阶段都会保存。断网会有限重试；异常后暂停并显示原因。暂停中的请求可能已被服务端计费。强制停止或手机重启后，打开作品手动继续。"},
+            {"05  暂停与断点继续","每个已完成阶段都会保存。断网会有限重试；异常后暂停并显示原因。暂停中的请求可能已被服务端计费。普通进程回收后会尝试从保存阶段恢复；强制停止或手机重启后，打开作品手动继续。"},
             {"06  红米后台运行","在系统应用设置允许通知、后台运行和自启动，将电池策略设为允许后台活动，并可在最近任务中锁定。不同系统版本名称可能不同。系统仍可能终止任务；已保存进度可继续。长篇建议联网充电并定期查看。"},
             {"07  用量与输出限制","调用次数是保险线，不是人民币预算。超时重试也可能计费，回报 Token 可能不含失败请求。请在模型服务商处设置额度/预算。正文被截断会暂停，可提高 Token 上限或减少每章字数；实际字数会浮动。"},
             {"08  阅读、备份与更新","支持 TXT / Markdown 导出，JSON 备份含设定、正文和进度，不含 Key。卸载会丢失本机数据，请先备份。更新须联网，配置缺失、网络失败和最新版会分别显示。"},
             {"09  关于文风与质量","文风约束和修订能减少套话，但不能保证没有所谓“AI 味”，也不能保证全书零矛盾。长篇使用设定、分卷和有限长度的前文摘要；很早的细节可能遗漏。完结检查审阅可见摘要及结尾，不代表逐字通读全书。出版前需要人工通读。"}};
         for(String[] step:steps){LinearLayout c=card();text(c,step[0],19,INK,true);text(c,step[1],15,MUTED,false);}
     }
-    @Override public void onBackPressed(){if(page.equals("edit")||page.equals("new")||page.equals("config")){new AlertDialog.Builder(this).setTitle("离开当前页面？").setMessage("请确认已保存输入。").setNegativeButton("留下",null).setPositiveButton("离开",(d,w)->go("作品")).show();}else if(!"作品".equals(tab)||!page.isEmpty())go("作品");else super.onBackPressed();}
+    @Override public void onBackPressed(){if(hasUnsavedInput()){new AlertDialog.Builder(this).setTitle("离开当前页面？").setMessage("请确认已保存输入。").setNegativeButton("留下",null).setPositiveButton("离开",(d,w)->go("作品")).show();}else if(!"作品".equals(tab)||!page.isEmpty())go("作品");else super.onBackPressed();}
 }
