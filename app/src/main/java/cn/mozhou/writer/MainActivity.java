@@ -25,7 +25,7 @@ public final class MainActivity extends Activity {
     private String tab="作品";private String page="";
     private TextView live;
     private int chapterIndex=-1;
-    private boolean received, testing;
+    private boolean received;private volatile boolean testing;
     private String pendingExport;
     private volatile JSONObject referenceDraft;private TextView referenceInfo;private static volatile boolean importing;
     private JSONObject selected()throws Exception {String id=settings.selected();if(id.isEmpty())throw new Exception("请先选择或创建一部作品。");return store.load(id);}
@@ -242,25 +242,44 @@ public final class MainActivity extends Activity {
         if(cs.length()>0&&arcs==0)throw new Exception("备份缺少分卷数据。");
         for(int i=0;i<cs.length();i++){JSONObject c=cs.getJSONObject(i);if(c.optInt("number")!=i+1||c.optString("title").isEmpty()||c.optString("beats").isEmpty()||(c.optBoolean("done")&&(c.optString("text").isEmpty()||c.optString("summary").isEmpty())))throw new Exception("章节数据缺失或顺序无效。");}
     }
+    private String appVersion(){try{return getPackageManager().getPackageInfo(getPackageName(),0).versionName;}catch(Exception e){return "未知版本";}}
     private void settingsPage(){
         frame("把模型，接入书桌。","SETTINGS / API & UPDATES");
         page="config";EditText base=field(body,"API 地址",settings.base(),Settings.DEFAULT_BASE,false,false);
         EditText model=field(body,"模型 ID / 接入点 ID",settings.model(),"从火山方舟控制台复制，例如 ep-… 或模型 ID",false,false);
         base.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_URI);model.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD);
-        boolean has=false;try{has=!settings.key().isEmpty();}catch(Exception ex){label("已保存的 Key 无法解密，请重新填写。");}
-        EditText key=field(body,"API Key（仅本机加密保存）","",has?"已保存；留空保留原 Key":"粘贴你的火山方舟 API Key",false,false);key.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_PASSWORD);key.setSaveEnabled(false);
+        String saved="";try{saved=settings.key();}catch(Exception ex){label("已保存的 Key 无法读取，请重新填写。");}
+        TextView keyInfo=text(body,Credentials.mask(saved)+"\n此处仅表示本地保存状态；调用是否通过需以连接测试为准。",14,MUTED,false);
+        EditText key=field(body,"API Key（仅本机加密保存）","",saved.isEmpty()?"粘贴火山方舟完整 API Key":"留空保留当前 Key；更换时粘贴完整新值",false,false);key.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_PASSWORD);key.setSaveEnabled(false);
         EditText max=field(body,"单次输出 Token 上限（受模型限制）",""+settings.maxTokens(),"8192",false,true);
         CheckBox thinking=new CheckBox(this);thinking.setText("显式关闭深度思考（仅支持该参数的模型）");thinking.setTextColor(INK);thinking.setChecked(settings.disableThinking());body.addView(thinking);
         label("默认不发送 thinking 参数，兼容更多模型。若模型只输出思考没有正文，可勾选后测试；如提示参数不支持，请取消勾选。\n小说、设定及必要前文会发往上述 API 地址。Key 不写入导出文件、日志或仓库。请从官方控制台获取 Key，勿使用豆包聊天 App 的登录口令。");
         EditText update=field(body,"应用内更新地址（HTTPS update.json）",settings.update(),"可留空；留空会明确显示未配置",false,false);
-        Runnable save=()->{try{if(!idle())return;settings.save(value(base),value(model),value(key),value(update),number(max,1024,32768),thinking.isChecked());key.setText("");key.setHint("已保存；留空保留原 Key");toast("设置已保存");}catch(Exception e){error(e);}};
+        Runnable save=()->{try{
+            if(!idle())return;if(testing)throw new Exception("正在测试连接，请等待结果后再保存。");
+            settings.save(value(base),value(model),value(key),value(update),number(max,1024,32768),thinking.isChecked());
+            key.setText("");keyInfo.setText(Credentials.mask(settings.key())+"\n本地保存、解密读取校验已通过；尚未验证服务端认证。");toast("设置已保存并校验");
+        }catch(Exception e){error(e);}};
         button(body,"保存设置",true,save);
         button(body,"保存并测试连接（会调用一次 API）",false,()->{
-            try{if(!idle()||testing)return;settings.save(value(base),value(model),value(key),value(update),number(max,1024,32768),thinking.isChecked());key.setText("");key.setHint("已保存；留空保留原 Key");if(settings.key().isEmpty())throw new Exception("请先填写 API Key。");testing=true;toast("正在测试连接…");
-                new Thread(()->{try{Api.Result r=new Api().call(settings,"你是连接测试助手，只回复 OK。","请回复 OK。",256);runOnUiThread(()->{if(!isFinishing()&&!isDestroyed())alert("连接成功","模型已返回文本。\n本次服务端回报用量："+r.tokens+" Token。");});}
-                    catch(Exception e){runOnUiThread(()->{if(!isFinishing()&&!isDestroyed())error(e);});}finally{testing=false;}},"mozhou-api-test").start();
+            try{
+                if(!idle()||testing)return;
+                String entered=Credentials.key(value(key));
+                settings.save(value(base),value(model),entered,value(update),number(max,1024,32768),thinking.isChecked());
+                final ApiRequest request=settings.request();
+                if(!entered.isEmpty()&&!request.authorization().equals("Bearer "+entered))throw new Exception("本次读取的 Key 与刚输入的 Key 不一致，已停止请求。");
+                key.setText("");keyInfo.setText(request.keyLabel()+"\n本地读取已确认，正在验证此 Key 的模型调用…");testing=true;toast("正在测试连接…");
+                new Thread(()->{try{
+                    Api.Result r=new Api().call(request,"你是连接测试助手，只回复 OK。","请回复 OK。",256);
+                    runOnUiThread(()->{if(!isFinishing()&&!isDestroyed()){keyInfo.setText(request.keyLabel()+"\n此配置已通过模型调用测试。");alert("连接成功",request.description()+"\n\n模型已返回文本，用量："+r.tokens+" Token。");}});
+                }catch(Exception e){runOnUiThread(()->{if(!isFinishing()&&!isDestroyed()){
+                    keyInfo.setText(request.keyLabel()+"\n本次模型调用未通过，请查看测试详情。");
+                    String details=request.description()+"\n\n"+(e.getMessage()==null?"连接失败。":e.getMessage());
+                    if(e instanceof Api.Failure&&!((Api.Failure)e).detail.isEmpty())details+="\n\n服务端具体说明（已隐藏密钥）：\n"+((Api.Failure)e).detail;
+                    alert("连接测试结果",details);
+                }});}finally{testing=false;}},"mozhou-api-test").start();
             }catch(Exception e){error(e);}});
-        LinearLayout c=card();text(c,"墨舟写作 1.1.0",20,INK,true);text(c,"检查更新前请先保存上方更新地址。下载后会校验 SHA-256、包名、版本和签名，由系统确认安装。",14,MUTED,false);
+        LinearLayout c=card();text(c,"墨舟写作 "+appVersion(),20,INK,true);text(c,"检查更新前请先保存上方更新地址。下载后会校验 SHA-256、包名、版本和签名，由系统确认安装。",14,MUTED,false);
         button(c,"检查更新",false,()->new Updater(this).check());button(c,"安装已下载更新",false,()->new Updater(this).installDownloaded());
         button(c,"查看项目与版本",false,()->{try{startActivity(new Intent(Intent.ACTION_VIEW,Uri.parse("https://github.com/189412453/mozhou-writer")));}catch(Exception e){error(e);}});
     }

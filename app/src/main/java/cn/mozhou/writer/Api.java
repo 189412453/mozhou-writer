@@ -8,7 +8,9 @@ import java.io.*;
 public final class Api {
     public static final class Failure extends Exception {
         public final boolean retryable;
-        Failure(String message,boolean retryable){super(message);this.retryable=retryable;}
+        public final String detail;
+        Failure(String message,boolean retryable){this(message,retryable,"");}
+        Failure(String message,boolean retryable,String detail){super(message);this.retryable=retryable;this.detail=detail;}
     }
     public static final class Result {
         public final String text;public final long tokens;
@@ -18,23 +20,24 @@ public final class Api {
     private volatile boolean cancelled;
     public void cancel(){cancelled=true;HttpsURLConnection a=active;if(a!=null)a.disconnect();}
     public Result call(Settings s,String system,String user,int max)throws Exception {
+        return call(s.request(),system,user,max);
+    }
+    public Result call(ApiRequest request,String system,String user,int max)throws Exception {
         if(cancelled)throw new InterruptedException("已暂停");
-        String key=Credentials.key(s.key());if(key.isEmpty())throw new Failure("请先在设置中保存 API Key。",false);
-        Settings.https(s.base());if(s.model().isEmpty())throw new Failure("请填写模型 ID。",false);
-        HttpsURLConnection c=(HttpsURLConnection)new URL(s.base()+"/chat/completions").openConnection();active=c;
+        HttpsURLConnection c=(HttpsURLConnection)new URL(request.base+"/chat/completions").openConnection();active=c;
         try{
             c.setInstanceFollowRedirects(false);c.setConnectTimeout(25000);c.setReadTimeout(240000);
-            c.setRequestMethod("POST");c.setDoOutput(true);c.setRequestProperty("Content-Type","application/json; charset=utf-8");c.setRequestProperty("Authorization","Bearer "+key);
+            c.setRequestMethod("POST");c.setDoOutput(true);c.setRequestProperty("Content-Type","application/json; charset=utf-8");c.setRequestProperty("Authorization",request.authorization());
             JSONArray messages=new JSONArray().put(new JSONObject().put("role","system").put("content",system)).put(new JSONObject().put("role","user").put("content",user));
-            JSONObject payload=new JSONObject().put("model",s.model()).put("messages",messages).put("max_tokens",max).put("stream",false);
-            if(s.disableThinking())payload.put("thinking",new JSONObject().put("type","disabled"));
+            JSONObject payload=new JSONObject().put("model",request.model).put("messages",messages).put("max_tokens",max).put("stream",false);
+            if(request.disableThinking)payload.put("thinking",new JSONObject().put("type","disabled"));
             byte[] data=payload.toString().getBytes("UTF-8");c.setFixedLengthStreamingMode(data.length);
             try(OutputStream out=c.getOutputStream()){out.write(data);}
             int code=c.getResponseCode();if(cancelled)throw new InterruptedException("已暂停");
             if(code!=200){
                 String body="";try{InputStream err=c.getErrorStream();if(err!=null)body=read(err,64*1024);}catch(IOException ignored){}
                 String id=c.getHeaderField("X-Request-Id");if(id==null)id=c.getHeaderField("X-Tt-Logid");
-                throw new Failure(ApiErrors.describe(code,body.replace(key,"[已隐藏]"),id==null?null:id.replace(key,"[已隐藏]")),code==429||code>=500);
+                throw new Failure(ApiErrors.describe(code,request.redact(body),request.redact(id)),code==429||code>=500,ApiErrors.detail(body,request));
             }
             String raw=read(c.getInputStream(),4*1024*1024);JSONObject response=new JSONObject(raw);
             JSONObject choice=response.getJSONArray("choices").getJSONObject(0);

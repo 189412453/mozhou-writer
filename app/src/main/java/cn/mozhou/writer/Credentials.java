@@ -11,5 +11,9 @@ public final class Credentials {
         for(int i=0;i<s.length();i++)if(s.charAt(i)<=32||s.charAt(i)>126)throw new Exception("API Key 中有换行、空白或非英文字符。请在火山方舟 API Key 管理中重新复制完整密钥。");
         return s;
     }
+    public static String mask(String value){
+        if(value==null||value.isEmpty())return "未保存 Key";
+        return (value.length()>=12?"Key 尾号 ····"+value.substring(value.length()-4):"Key 已隐藏")+"（"+value.length()+"字符）";
+    }
     private Credentials(){}
 }

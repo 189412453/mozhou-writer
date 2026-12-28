@@ -18,6 +18,7 @@ public final class Settings {
     public String update(){return p.getString("update",DEFAULT_UPDATE);}
     public int maxTokens(){return p.getInt("maxTokens",8192);}
     public boolean disableThinking(){return p.getBoolean("disableThinking",false);}
+    public synchronized ApiRequest request()throws Exception{return new ApiRequest(base(),model(),key(),disableThinking());}
     public String selected(){return p.getString("selected","");}
     public void select(String id){p.edit().putString("selected",id).apply();}
     public static void https(String value)throws Exception {
@@ -38,7 +39,7 @@ public final class Settings {
         c.init(Cipher.DECRYPT_MODE,secret(),new GCMParameterSpec(128,Base64.decode(a[0],Base64.NO_WRAP)));
         return new String(c.doFinal(Base64.decode(a[1],Base64.NO_WRAP)),"UTF-8");
     }
-    public void save(String base,String model,String newKey,String update,int max,boolean thinking)throws Exception{
+    public synchronized void save(String base,String model,String newKey,String update,int max,boolean thinking)throws Exception{
         base=base.trim().replaceAll("/+$","");https(base);if(!update.trim().isEmpty())https(update.trim());
         if(base.contains("?")||base.endsWith("/chat/completions"))throw new Exception("API 地址请填到 /api/v3，不要追加 /chat/completions 或查询参数。");
         if(model.trim().isEmpty())throw new Exception("请填写已开通的模型 ID / 接入点 ID。");
@@ -50,5 +51,6 @@ public final class Settings {
             e.putString("key",Base64.encodeToString(c.getIV(),Base64.NO_WRAP)+":"+Base64.encodeToString(c.doFinal(newKey.trim().getBytes("UTF-8")),Base64.NO_WRAP));
         }
         if(!e.commit())throw new Exception("设置保存失败。");
+        if(!newKey.isEmpty()&&!newKey.equals(key()))throw new Exception("新 Key 保存后读取不一致，已停止测试，请重新粘贴保存。");
     }
 }
