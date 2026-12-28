@@ -93,7 +93,7 @@ public final class WritingService extends Service implements Engine.Host {
                 book=store.load(id);book.remove("error");book.put("status","运行中");Book.log(book,restore?"系统恢复服务，从已保存阶段继续":single?"用户启动单步执行":"用户启动自动写作");checkpoint(book);
                 new Engine(this,book,settings.maxTokens(),single).run();
                 if(!"已完结".equals(book.optString("status")))book.put("status","已暂停");
-            }catch(InterruptedException e){try{if(book!=null){book.put("status","已暂停");Book.log(book,pauseReason+"；已完成阶段已保存，未完成请求可能已计费。");}}catch(Exception ignored){}}
+            }catch(InterruptedException e){try{if(book!=null){book.put("status","已暂停");Book.log(book,e.getMessage()!=null&&e.getMessage().startsWith("本段已保存")?e.getMessage():pauseReason+"；已完成阶段已保存，未完成请求可能已计费。");}}catch(Exception ignored){}}
             catch(Exception e){try{if(book!=null){book.put("status","需处理").put("error",safe(e));Book.log(book,"暂停："+safe(e));}}catch(Exception ignored){}}
             finally{
                 requestActive=false;phase="";runtime.edit().putBoolean("resume",false).commit();
@@ -122,6 +122,7 @@ public final class WritingService extends Service implements Engine.Host {
                 Api.Result r=api.call(settings.request(),system,user,max,mode.streaming,mode.structured,new StreamReply.Observer(){public void update(int text,int reasoning){received=text;thinking=reasoning;}public void mode(boolean actualStream){phase=actualStream?"流式接收中":"兼容模式：等待完整响应";}});
                 requestActive=false;phase="正在校验本阶段输出";book.put("tokens",book.optLong("tokens")+r.tokens);checkpoint(book);return r.text;
             }catch(Api.Failure e){
+                if(e.tokens>0){book.put("tokens",book.optLong("tokens")+e.tokens);checkpoint(book);}
                 requestActive=false;if(!e.retryable||attempt==2)throw e;
                 if(mode.adapt(e)){
                     phase="切换兼容模式后重试";Book.log(book,e.streamOverflow?"流式协议数据超过接收边界，自动切换完整响应模式重试；可能再次计费，计入调用上限。":"模型不支持当前响应参数，切换兼容模式重试；计入调用上限。");checkpoint(book);continue;}

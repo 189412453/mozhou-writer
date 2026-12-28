@@ -10,12 +10,15 @@ public final class Api {
     public static final class Failure extends Exception {
         public final boolean retryable;
         public final String detail;
-        public final boolean jsonUnsupported,streamUnsupported,streamOverflow;
+        public final boolean jsonUnsupported,streamUnsupported,streamOverflow,outputTruncated;
+        public final long tokens;
         Failure(String message,boolean retryable){this(message,retryable,"");}
         Failure(String message,boolean retryable,String detail){this(message,retryable,detail,false,false);}
         Failure(String message,boolean retryable,String detail,boolean jsonUnsupported,boolean streamUnsupported){this(message,retryable,detail,jsonUnsupported,streamUnsupported,false);}
-        private Failure(String message,boolean retryable,String detail,boolean jsonUnsupported,boolean streamUnsupported,boolean streamOverflow){super(message);this.retryable=retryable;this.detail=detail;this.jsonUnsupported=jsonUnsupported;this.streamUnsupported=streamUnsupported;this.streamOverflow=streamOverflow;}
+        private Failure(String message,boolean retryable,String detail,boolean jsonUnsupported,boolean streamUnsupported,boolean streamOverflow){this(message,retryable,detail,jsonUnsupported,streamUnsupported,streamOverflow,false,0);}
+        private Failure(String message,boolean retryable,String detail,boolean jsonUnsupported,boolean streamUnsupported,boolean streamOverflow,boolean truncated,long tokens){super(message);this.retryable=retryable;this.detail=detail;this.jsonUnsupported=jsonUnsupported;this.streamUnsupported=streamUnsupported;this.streamOverflow=streamOverflow;this.outputTruncated=truncated;this.tokens=Math.max(0,tokens);}
         static Failure streamLimit(String message){return new Failure(message,true,"",false,false,true);}
+        static Failure truncated(long tokens){return new Failure("模型输出达到上限而被截断，当前阶段未提交。",false,"",false,false,false,true,tokens);}
     }
     /** Shared by the writing service and transport tests; no retry or budget is implicit here. */
     public static final class Mode {
@@ -81,7 +84,7 @@ public final class Api {
                 JSONObject usage=response.optJSONObject("usage");tokens=usage==null?0:usage.optLong("total_tokens",0);
                 if(observer!=null)observer.update(text.length(),0);
             }
-            if("length".equals(finish))throw new Failure("模型输出达到上限而被截断，当前阶段未提交。请提高输出 Token 上限或降低每章字数。",false);
+            if("length".equals(finish))throw Failure.truncated(tokens);
             if(!"stop".equals(finish))throw new Failure("模型未正常完成输出（"+finish+"）。当前阶段未提交，请检查模型与额度。",false);
             if(text.trim().isEmpty())throw new Failure("模型没有返回正文。可尝试关闭深度思考或增加输出上限。",false);
             return new Result(text,tokens);

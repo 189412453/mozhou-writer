@@ -28,7 +28,10 @@ public final class MainActivity extends Activity {
     private String[] savedSettingsFields;
     private EditText settingsKeyInput;
     private CheckBox persistentInput;
-    private int chapterIndex=-1;
+    private BillingStore billing;private TextView balanceInfo,balanceStatus;private EditText billingAk,billingSk;
+    private final Handler feeHandler=new Handler();private BalanceClient balanceClient;private int feeEpoch;private boolean feesBusy,foreground;
+    private final Runnable feeTick=new Runnable(){public void run(){if(foreground&&"fees".equals(page)){refreshBalance(false);feeHandler.postDelayed(this,60000);}}};
+    private int chapterIndex=-1,chapterPage;private String catalogBook="";
     private boolean received;private volatile boolean testing;
     private String pendingExport;
     private volatile JSONObject referenceDraft;private TextView referenceInfo;private static volatile boolean importing;
@@ -41,15 +44,15 @@ public final class MainActivity extends Activity {
         if(i.getBooleanExtra("refresh",false)&&!WritingService.running&&page.isEmpty()&&"工作台".equals(tab))show();
     }};
     @Override public void onCreate(Bundle state){
-        super.onCreate(state);store=new Store(this);settings=new Settings(this);
-        if(state!=null){tab=state.getString("tab","作品");pendingExport=state.getString("pendingExport");}
+        super.onCreate(state);store=new Store(this);settings=new Settings(this);billing=new BillingStore(this);
+        if(state!=null){tab=state.getString("tab","作品");pendingExport=state.getString("pendingExport");chapterPage=state.getInt("chapterPage",0);catalogBook=state.getString("catalogBook","");}
         getWindow().setStatusBarColor(BG);getWindow().setNavigationBarColor(BG);
         IntentFilter f=new IntentFilter(WritingService.CHANGE);if(Build.VERSION.SDK_INT>=33)registerReceiver(receiver,f,Context.RECEIVER_NOT_EXPORTED);else registerReceiver(receiver,f);received=true;
         String restore=state==null?"":state.getString("page","");chapterIndex=state==null?-1:state.getInt("chapterIndex",-1);
         if("new".equals(restore))newBook();else if("edit".equals(restore)&&chapterIndex>=0)editChapter(chapterIndex);else if("chapter".equals(restore)&&chapterIndex>=0)chapter(chapterIndex);else if("details".equals(restore))details();else show();String warning=getSharedPreferences("health",0).getString("error","");if(!warning.isEmpty())alert("存储提醒",warning);startMonitor(true);
     }
-    @Override protected void onSaveInstanceState(Bundle b){super.onSaveInstanceState(b);b.putString("tab",tab);b.putString("page",page);b.putInt("chapterIndex",chapterIndex);if(pendingExport!=null)b.putString("pendingExport",pendingExport);}
-    @Override public void onDestroy(){if(received)unregisterReceiver(receiver);super.onDestroy();}
+    @Override protected void onSaveInstanceState(Bundle b){super.onSaveInstanceState(b);b.putString("tab",tab);b.putString("page",page);b.putInt("chapterIndex",chapterIndex);b.putInt("chapterPage",chapterPage);b.putString("catalogBook",catalogBook);if(pendingExport!=null)b.putString("pendingExport",pendingExport);}
+    @Override public void onDestroy(){stopFees();if(received)unregisterReceiver(receiver);super.onDestroy();}
     private int dp(float n){return (int)(getResources().getDisplayMetrics().density*n+.5f);}
     private GradientDrawable bg(int color,int radius,boolean border){GradientDrawable d=new GradientDrawable();d.setColor(color);d.setCornerRadius(dp(radius));if(border)d.setStroke(dp(1),0xFFCED8C7);return d;}
     private LinearLayout column(){LinearLayout l=new LinearLayout(this);l.setOrientation(LinearLayout.VERTICAL);return l;}
@@ -75,11 +78,14 @@ public final class MainActivity extends Activity {
     private boolean idle(){if(WritingService.running){toast("请先暂停写作，等待当前任务结束。");return false;}return true;}
     private void go(String t){tab=t;page="";show();}
     private boolean hasUnsavedInput(){
+        if("fees".equals(page))return billingAk!=null&&(!value(billingAk).isEmpty()||!value(billingSk).isEmpty());
         if("config".equals(page))return settingsFields!=null&&(!Arrays.equals(savedSettingsFields,settingsFields.get())||(settingsKeyInput!=null&&!value(settingsKeyInput).isEmpty()));
         return "new".equals(page)||"edit".equals(page);
     }
     private void settingsSaved(){if(settingsFields!=null)savedSettingsFields=settingsFields.get();}
     private void frame(String title,String eyebrow){
+        stopFees();
+        balanceInfo=null;balanceStatus=null;billingAk=null;billingSk=null;
         settingsFields=null;savedSettingsFields=null;settingsKeyInput=null;rootInfo=null;persistentInput=null;
         live=null;shell=column();shell.setBackgroundColor(BG);setContentView(shell);
         shell.setOnApplyWindowInsetsListener((v,insets)->{android.graphics.Insets edge=Build.VERSION.SDK_INT>=30?insets.getInsets(WindowInsets.Type.systemBars()|WindowInsets.Type.displayCutout()):null;
@@ -91,15 +97,15 @@ public final class MainActivity extends Activity {
         scroll=new ScrollView(this);scroll.setFillViewport(true);shell.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
         body=column();body.setPadding(dp(20),dp(12),dp(20),dp(28));scroll.addView(body);
         nav=new LinearLayout(this);nav.setPadding(dp(6),dp(8),dp(6),dp(6));nav.setBackgroundColor(0xFFEDF2E8);shell.addView(nav);
-        for(String name:new String[]{"作品","工作台","说明","设置"}){
+        for(String name:new String[]{"作品","工作台","费用","说明","设置"}){
             TextView t=new TextView(this);t.setText(name);t.setTextSize(15);t.setGravity(Gravity.CENTER);t.setPadding(0,dp(12),0,dp(12));t.setTextColor(name.equals(tab)?GREEN:MUTED);if(name.equals(tab))t.setTypeface(null,Typeface.BOLD);
             nav.addView(t,new LinearLayout.LayoutParams(0,-2,1));t.setOnClickListener(v->{
-                if(name.equals(tab)&&(page.isEmpty()||"config".equals(page)))return;
+                if(name.equals(tab)&&(page.isEmpty()||"config".equals(page)||"fees".equals(page)))return;
                 if(hasUnsavedInput())new AlertDialog.Builder(this).setTitle("离开编辑页？").setMessage("尚未保存的输入会丢失，请先保存。")
                 .setNegativeButton("继续编辑",null).setPositiveButton("离开",(d,w)->go(name)).show();else go(name);});
         }
     }
-    private void show(){page="";try{switch(tab){case "工作台":workspace();break;case "设置":settingsPage();break;case "说明":guide();break;default:books();}}catch(Exception e){frame("墨舟写作","MOZHOU / WRITE A WORLD");label(e.getMessage());button(body,"回到作品",false,()->go("作品"));}}
+    private void show(){page="";try{switch(tab){case "工作台":workspace();break;case "设置":settingsPage();break;case "费用":fees();break;case "说明":guide();break;default:books();}}catch(Exception e){frame("墨舟写作","MOZHOU / WRITE A WORLD");label(e.getMessage());button(body,"回到作品",false,()->go("作品"));}}
     private void books()throws Exception{
         frame("让故事，一直往前。","MOZHOU / YOUR WRITING DESK");
         label("从一个念头，到一本完整的小说。\n由你定方向，让 AI 逐章写作、检查与修订。");
@@ -154,14 +160,25 @@ public final class MainActivity extends Activity {
         JSONObject ref=b.optJSONObject("reference");if(ref!=null){LinearLayout rc=card();text(rc,"参考书 · "+ref.optString("name"),18,INK,true);text(rc,"已分析 "+ref.getJSONArray("notes").length()+" / "+ref.getJSONArray("chunks").length()+" 段 · "+(ref.optString("profile").isEmpty()?"待完成创作指南":"创作指南已保存"),14,MUTED,false);}
         button(body,"作品要求与设定",false,()->details());
         button(body,"调整本书调用上限",false,()->budget());
+        button(body,"实时费用中心 / 账户余额",false,()->go("费用"));
         button(body,"导出正文 / 备份作品",false,()->exports());
-        JSONArray cs=b.getJSONArray("chapters");text(body,"章节 · "+Book.completed(b)+" 已完成",20,INK,true);
-        if(cs.length()==0)label("开始后，AI 会先生成设定和全书大纲，再分卷细化章节。");
-        for(int i=0;i<cs.length();i++){
-            final int index=i;JSONObject chapter=cs.getJSONObject(i);LinearLayout card=card();
-            text(card,"第"+(i+1)+"章  "+chapter.optString("title"),17,INK,true);
-            text(card,chapter.optBoolean("done")?("warnings".equals(chapter.optString("qualityStatus"))?"已完成 · 留有检查提醒 · ":"已完成 · ")+chapter.optString("text").length()+" 字":chapter.optString("text").isEmpty()?"已规划":"写作 / 检查中 · "+chapter.optString("text").length()+" 字",13,MUTED,false);
-            button(card,"阅读与检查记录",false,()->chapter(index));
+        JSONArray cs=b.getJSONArray("chapters");int total=b.optInt("count");
+        if(!catalogBook.equals(b.optString("id"))){catalogBook=b.optString("id");chapterPage=ChapterCatalog.page(Book.completed(b)+1,total);}
+        chapterPage=Math.max(0,Math.min(ChapterCatalog.pages(total)-1,chapterPage));
+        text(body,"全部 "+total+" 章 · 已规划 "+cs.length()+" · 已完成 "+Book.completed(b),20,INK,true);
+        label("章节按每批最多10章逐步规划；尚未规划的目录位置不代表正文已经生成。");
+        LinearLayout catalog=card();text(catalog,"目录第 "+(chapterPage+1)+" / "+ChapterCatalog.pages(total)+" 页",16,INK,true);
+        EditText jump=field(catalog,"跳转到章节","","1—"+total,false,true);
+        button(catalog,"跳转",false,()->{try{chapterPage=ChapterCatalog.page(number(jump,1,total),total);show();}catch(Exception e){error(e);}});
+        button(catalog,"定位当前进度",false,()->{chapterPage=ChapterCatalog.page(Book.completed(b)+1,total);show();});
+        button(catalog,"刷新本页目录",false,()->show());
+        if(chapterPage>0)button(catalog,"上一页",false,()->{chapterPage--;show();});
+        if(chapterPage+1<ChapterCatalog.pages(total))button(catalog,"下一页",false,()->{chapterPage++;show();});
+        for(int i=ChapterCatalog.start(chapterPage,total);i<ChapterCatalog.end(chapterPage,total);i++){
+            final int index=i;JSONObject chapter=cs.optJSONObject(i);LinearLayout card=card();
+            text(card,"第"+(i+1)+"章  "+(chapter==null?"待规划":chapter.optString("title")),17,INK,true);
+            text(card,ChapterCatalog.state(b,i),13,MUTED,false);
+            if(chapter!=null)button(card,"阅读与检查记录",false,()->chapter(index));
         }
         if(!b.optString("audit").isEmpty()){LinearLayout report=card();text(report,"完结检查报告",20,INK,true);text(report,b.optString("audit"),15,INK,false).setTextIsSelectable(true);}
         JSONArray logs=b.optJSONArray("log");if(logs!=null&&logs.length()>0){LinearLayout l=card();text(l,"最近记录",18,INK,true);
@@ -223,6 +240,7 @@ public final class MainActivity extends Activity {
         if(!idle())return;if(value(e).length()<200)throw new Exception("正文至少200字。");
         c.put("text",value(e)).put("done",false);c.remove("summary");c.remove("review");c.remove("verified");c.remove("recheck");c.remove("repaired");c.remove("revised");
         c.remove("autoRecovery");c.remove("finalReview");c.remove("qualityStatus");c.remove("qualityWarning");
+        b.remove("textRecovery");
         if(approved)c.put("review",new JSONObject().put("issues",new JSONArray()).put("human",true)).put("revised",true).put("verified",new JSONObject().put("ok",true).put("issues",new JSONArray()).put("human",true));
         b.put("status","已暂停").put("audit","");b.remove("error");Book.log(b,approved?"用户人工确认最近章节":"用户修改最近章节，等待重新审校");store.save(b);go("工作台");
     }catch(Exception ex){error(ex);}}
@@ -280,7 +298,42 @@ public final class MainActivity extends Activity {
     }
     private void backgroundSettingsChanged(){try{startForegroundService(new Intent(this,WritingService.class).setAction("configure"));}catch(Exception e){toast("后台设置已保存，重新打开应用后生效。");}}
     @Override public void onRequestPermissionsResult(int request,String[] permissions,int[] grants){super.onRequestPermissionsResult(request,permissions,grants);if(request==13)startMonitor(false);}
-    @Override protected void onResume(){super.onResume();if(settings!=null)startMonitor(false);}
+    @Override protected void onResume(){super.onResume();foreground=true;if(settings!=null)startMonitor(false);if("fees".equals(page)){feeHandler.removeCallbacks(feeTick);feeHandler.post(feeTick);}}
+    @Override protected void onPause(){foreground=false;stopFees();super.onPause();}
+    private void stopFees(){feeHandler.removeCallbacks(feeTick);feeEpoch++;if(balanceClient!=null)balanceClient.cancel();balanceClient=null;feesBusy=false;}
+    private void fees()throws Exception{
+        frame("实时费用中心","ACCOUNT / OFFICIAL BALANCE");page="fees";
+        LinearLayout account=card();text(account,"火山引擎官方账户余额",20,INK,true);
+        BalanceSnapshot cached=billing.snapshot();balanceInfo=text(account,cached==null?"尚未查询到账户余额":cached.display(),17,INK,true);
+        balanceStatus=text(account,cached==null?"配置余额 AK/SK 后可查询。":"当前为上次成功查询的缓存；正在准备刷新。",14,MUTED,false);
+        label("页面在前台时每60秒查询一次，也可立即刷新。官方账务结算可能延迟；这是账户级余额，包含同账户其他服务，不能当成本应用的精确消费。查询失败会保留上次值和时间，不显示为0。");
+        button(account,"立即刷新余额",true,()->refreshBalance(true));
+        LinearLayout credentials=card();text(credentials,"余额查询凭据（与模型 Key 分开）",19,INK,true);
+        String configured="尚未配置 IAM AK/SK";try{if(billing.configured())configured=billing.credentials().label();}catch(Exception e){configured="已存凭据无法读取，请重新配置。";}
+        text(credentials,configured,14,MUTED,false);
+        EditText ak=field(credentials,"AccessKey ID","","火山 IAM 的 AK，留空保留原配置",false,false),sk=field(credentials,"SecretAccessKey","","只保存本机，保存后不回显",false,false);
+        ak.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_PASSWORD);sk.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_PASSWORD);ak.setSaveEnabled(false);sk.setSaveEnabled(false);billingAk=ak;billingSk=sk;
+        text(credentials,"模型 API Key 只能调用模型，余额接口需要单独的 IAM AK/SK。建议使用只授予 QueryBalanceAcct 余额查询权限的子账号凭据；权限以官方 IAM 支持为准。AK/SK 使用本机 Android Keystore 加密，不写入作品、导出、日志或仓库，不发送给模型。仅向固定的火山官方账务接口发出签名查询。",14,MUTED,false);
+        button(credentials,"保存并查询余额",true,()->{try{String a=value(ak),s=value(sk);if(a.isEmpty()&&s.isEmpty()){refreshBalance(true);return;}billing.save(a,s);ak.setText("");sk.setText("");show();}catch(Exception e){error(e);}});
+        button(credentials,"清除本机余额凭据与缓存",false,()->{try{stopFees();billing.clear();show();}catch(Exception e){error(e);}});
+        long calls=0,tokens=0;for(JSONObject b:store.list()){calls+=b.optLong("calls");tokens+=b.optLong("tokens");}
+        LinearLayout usage=card();text(usage,"本机作品用量（打开页面时）",19,INK,true);text(usage,"已发出调用："+calls+" 次\n已回报用量："+tokens+" Token",16,INK,false);
+        label("Token 统计包含本版本能收到 usage 的截断请求，无法包含服务端未返回的用量。未设置模型单价，不把 Token 推算成实际账单金额。调用上限也不是金额上限。");
+        if(foreground)feeHandler.post(feeTick);
+    }
+    private void refreshBalance(boolean manual){
+        if(!foreground||!"fees".equals(page)||balanceInfo==null)return;
+        if(feesBusy){if(manual)toast("正在查询余额…");return;}
+        final BalanceRequest.Credentials credentials;
+        try{credentials=billing.credentials();}catch(Exception e){if(balanceStatus!=null)balanceStatus.setText(e.getMessage());return;}
+        feesBusy=true;final int epoch=feeEpoch;final BalanceClient client=new BalanceClient();balanceClient=client;balanceStatus.setText("正在查询官方余额；上次结果仍保留…");
+        new Thread(()->{try{
+            BalanceSnapshot result=client.query(credentials);
+            runOnUiThread(()->{if(epoch!=feeEpoch||!foreground||!"fees".equals(page)||balanceInfo==null)return;
+                try{billing.snapshot(result);balanceInfo.setText(result.display());balanceStatus.setText("本次官方查询成功；前台每60秒刷新，官方入账可能延迟。");}catch(Exception e){balanceInfo.setText(result.display());balanceStatus.setText(e.getMessage());}});
+        }catch(Exception e){runOnUiThread(()->{if(epoch==feeEpoch&&foreground&&balanceStatus!=null)balanceStatus.setText("查询未成功："+(e.getMessage()==null?"连接中断":e.getMessage())+"\n仍显示上次成功结果，稍后再试。");});}
+        finally{runOnUiThread(()->{if(epoch==feeEpoch){feesBusy=false;balanceClient=null;}});}},"mozhou-balance").start();
+    }
     private String appVersion(){try{return getPackageManager().getPackageInfo(getPackageName(),0).versionName;}catch(Exception e){return "未知版本";}}
     private void settingsPage(){
         frame("把模型，接入书桌。","SETTINGS / API & UPDATES");
@@ -339,7 +392,8 @@ public final class MainActivity extends Activity {
             {"04  全自动修复与继续","检查区分实质问题和可选润色。二次修订仍有问题时，自动追加两轮定向修复和一轮完整重写，每轮独立复检并保存。仍未通过则保留报告问题较少的稿件，标注检查提醒并继续，不要求人工确认。响应缺字段、类型或数量不符时会自动纠正一次；整批章节规划仍失败则改为逐章补全，每章规划分别保存。所有请求受调用上限限制；认证、网络或逐章补全连续无效仍可能暂停，已完成阶段保留。"},
             {"05  暂停与断点继续","每个已完成阶段都会保存。断网会有限重试；异常后暂停并显示原因。暂停中的请求可能已被服务端计费。普通进程回收后会尝试从保存阶段恢复；强制停止或手机重启后，打开作品手动继续。"},
             {"06  红米后台运行","在系统应用设置允许通知、后台运行和自启动，将电池策略设为允许后台活动，并可在最近任务中锁定。不同系统版本名称可能不同。系统仍可能终止任务；已保存进度可继续。长篇建议联网充电并定期查看。"},
-            {"07  用量与输出限制","调用次数是保险线，不是人民币预算。超时重试也可能计费，回报 Token 可能不含失败请求。请在模型服务商处设置额度/预算。正文被截断会暂停，可提高 Token 上限或减少每章字数；实际字数会浮动。"},
+            {"07  用量与输出限制","调用次数是保险线，不是人民币预算。超时重试也可能计费，回报 Token 可能不含未返回usage的请求。整章正文或修订被截断后会自动分段恢复，分段仍受原Token设置和本书调用上限限制；单段连续无效仍可能暂停，已保存段落可继续。实际字数会浮动。"},
+            {"账户余额","底部费用 → 填写火山IAM的AK/SK → 保存并查询。它与模型API Key不同，凭据只在本机加密保存，不进入作品或模型请求。页面前台每60秒查询官方账户余额，失败保留旧值与时间；官方入账可能延迟，余额包含同账户其他服务。"},
             {"08  阅读、备份与更新","支持 TXT / Markdown 导出，JSON 备份含设定、正文和进度，不含 Key。卸载会丢失本机数据，请先备份。更新须联网，配置缺失、网络失败和最新版会分别显示。"},
             {"09  关于文风与质量","文风约束和修订能减少套话，但不能保证没有所谓“AI 味”，也不能保证全书零矛盾。长篇使用设定、分卷和有限长度的前文摘要；很早的细节可能遗漏。完结检查审阅可见摘要及结尾，不代表逐字通读全书。出版前需要人工通读。"}};
         for(String[] step:steps){LinearLayout c=card();text(c,step[0],19,INK,true);text(c,step[1],15,MUTED,false);}

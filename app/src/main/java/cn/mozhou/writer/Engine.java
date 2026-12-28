@@ -68,7 +68,43 @@ public final class Engine {
         int min=Math.max(200,b.optInt("words")/3), max=b.optInt("words")*3;
         if(text.length()<min||text.length()>max)throw new InvalidResponse("本章字数明显偏离目标（"+text.length()+"字），须返回约"+b.optInt("words")+"字的完整正文");
     }
-    private JSONObject askText(String task)throws Exception{return ask(task,r->validateText(required(r,"text")));}
+    private JSONObject askText(String task)throws Exception{
+        String id=taskId(task);JSONObject recovery=b.optJSONObject("textRecovery");
+        if(recovery!=null&&!id.equals(recovery.optString("taskId"))){b.remove("textRecovery");recovery=null;Book.log(b,"写作任务内容已变化，旧分段不再用于当前稿件。");}
+        if(recovery==null){
+            try{return ask(task,r->validateText(required(r,"text")));}
+            catch(Api.Failure failure){
+                if(!failure.outputTruncated)throw failure;
+                recovery=new JSONObject().put("taskId",id).put("origin",b.optString("step")).put("parts",new JSONArray()).put("count",Math.max(1,(b.optInt("words")+899)/900)).put("words",b.optInt("words"));
+                b.put("textRecovery",recovery);Book.log(b,"整章输出被截断，自动切换分段生成完整稿；每段保存，计入调用上限，仍使用设置的 Token 上限。");save("输出截断恢复断点已保存");
+            }
+        }
+        JSONArray parts=recovery.getJSONArray("parts");int count=recovery.getInt("count"),words=recovery.getInt("words");
+        if(count<1||count>6||parts.length()>count||words!=b.optInt("words"))throw new Exception("分段恢复数据与当前作品要求不一致，请保留备份。");
+        int target=(words+count-1)/count;StringBuilder joined=new StringBuilder();
+        for(int i=0;i<parts.length();i++){String part=parts.getString(i);if(part.length()<Math.max(200,target/2)||part.length()>target*2)throw new Exception("已保存的分段数据长度不符，请保留备份。");if(joined.length()>0)joined.append("\n\n");joined.append(part);}
+        for(int i=parts.length();i<count;i++){
+            check();String stage=recovery.getString("origin")+" · 分段恢复 "+(i+1)+"/"+count;save(stage);
+            JSONObject response=null;
+            for(int retry=0;retry<2;retry++)try{
+                response=ask(task+"\n【分段生成完整正文】原任务的完整稿因长度被截断。请将本章重建为"+count+"个连续部分。当前只返回第"+(i+1)+"部分，约"+(retry==0?target:Math.max(250,target/2))+"字。"+
+                    "遵守上面的设定、规划和修改要求，按章节进度分配事件；不要返回整章，不要复述已保存段落，不要另起标题或加入总结。"+
+                    (i==count-1?"本段完成本章规划的结束状态。":"本段自然衔接后续，不要提前收束全章。")+
+                    "\n【本阶段已保存正文，只接续其后】\n"+joined+"\n返回 {\"text\":\"本部分完整正文\"}，每次必须是独立完整JSON，不续写上次截断的JSON。",r->{
+                        String text=required(r,"text");if(text.length()<Math.max(200,target/2)||text.length()>target*2)throw new InvalidResponse("本部分正文长度需为"+Math.max(200,target/2)+"—"+(target*2)+"字");
+                    });break;
+            }catch(Api.Failure failure){
+                if(!failure.outputTruncated||retry==1)throw failure;
+                Book.log(b,"当前分段仍被截断，缩短本段目标后自动再试一次，计入调用上限。");save(stage+" · 缩短重试");
+            }
+            String text=required(response,"text");parts.put(text);if(joined.length()>0)joined.append("\n\n");joined.append(text);
+            save(stage+"已保存");if(boundary())throw new InterruptedException("本段已保存；单步执行结束，继续后生成剩余部分。");
+        }
+        String text=joined.toString();validateText(text);return new JSONObject().put("text",text);
+    }
+    private static String taskId(String task)throws Exception{
+        byte[] hash=java.security.MessageDigest.getInstance("SHA-256").digest(task.getBytes("UTF-8"));StringBuilder out=new StringBuilder();for(byte v:hash)out.append(String.format(java.util.Locale.ROOT,"%02x",v&255));return out.toString();
+    }
     private static void issues(JSONObject a)throws Exception{
         if(!(a.opt("issues") instanceof JSONArray))throw new InvalidResponse("检查结果缺少 issues 数组");
         for(int i=0;i<a.getJSONArray("issues").length();i++)requiredIssue(a.getJSONArray("issues").get(i));
@@ -170,7 +206,7 @@ public final class Engine {
                     "返回 {\"text\":\"完整本章正文\"}，不能返回摘要、修改清单或只返回片段。");
                 String text=required(r,"text");validateText(text);
                 attempts.put(new JSONObject().put("round",round+1).put("mode",rewrite?"rewrite":"repair").put("text",text));
-                c.put("text",text);save("第"+(index+1)+"章自动修复稿"+(round+1)+"已保存");if(boundary())return true;
+                c.put("text",text);b.remove("textRecovery");save("第"+(index+1)+"章自动修复稿"+(round+1)+"已保存");if(boundary())return true;
             }
             JSONObject attempt=attempts.getJSONObject(round);
             if(!attempt.has("audit")){
@@ -263,7 +299,7 @@ public final class Engine {
             if(c.optString("draft").isEmpty()){
                 save("第"+(index+1)+"章 · 写作");
                 JSONObject r=askText(ctx+"\n写完整一章正文，约"+b.optInt("words")+"字。返回 {\"text\":\"完整正文（不含标题）\"}。");
-                String t=required(r,"text");validateText(t);c.put("draft",t).put("text",t);save("本章初稿已保存");if(boundary())return;
+                String t=required(r,"text");validateText(t);c.put("draft",t).put("text",t);b.remove("textRecovery");save("本章初稿已保存");if(boundary())return;
             }
             if(!c.has("review")){
                 save("第"+(index+1)+"章 · 检查人物、时间线与语句");
@@ -278,7 +314,7 @@ public final class Engine {
                 JSONObject r=askText(ctx+"\n【稿件】\n"+c.getString("text")+"\n【检查问题】\n"+c.getJSONObject("review")+
                     "\n根据具体问题修订，保留既定情节和人物动机，删去不必要的说教、重复和套话；没有问题时仅做必要的语句润色。"+
                     "返回 {\"text\":\"完整修订正文\"}，不能返回摘要。");
-                String t=required(r,"text");validateText(t);c.put("text",t).put("revised",true);save("本章修订已保存");if(boundary())return;
+                String t=required(r,"text");validateText(t);c.put("text",t).put("revised",true);b.remove("textRecovery");save("本章修订已保存");if(boundary())return;
             }
             if(!c.has("verified")){
                 save("第"+(index+1)+"章 · 复核");
@@ -290,7 +326,7 @@ public final class Engine {
                     save("第"+(index+1)+"章 · 修复复核问题");
                     JSONObject r=askText(ctx+"\n原文：\n"+c.getString("text")+"\n必须修复："+c.getJSONObject("verified")+
                         "\n返回 {\"text\":\"完整正文\"}。");
-                    String t=required(r,"text");validateText(t);c.put("text",t).put("repaired",true);save("二次修订已保存");if(boundary())return;
+                    String t=required(r,"text");validateText(t);c.put("text",t).put("repaired",true);b.remove("textRecovery");save("二次修订已保存");if(boundary())return;
                 }
                 if(!c.has("recheck")){
                     save("第"+(index+1)+"章 · 二次复核");
