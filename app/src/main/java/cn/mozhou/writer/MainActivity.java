@@ -28,7 +28,7 @@ public final class MainActivity extends Activity {
     private String[] savedSettingsFields;
     private EditText settingsKeyInput;
     private CheckBox persistentInput;
-    private BillingStore billing;private TextView balanceInfo,balanceStatus;private EditText billingAk,billingSk;
+    private BillingStore billing;private TextView balanceInfo,balanceStatus,balanceIdentity;private EditText billingAk,billingSk,billingExpected;
     private final Handler feeHandler=new Handler();private BalanceClient balanceClient;private int feeEpoch;private boolean feesBusy,foreground;
     private final Runnable feeTick=new Runnable(){public void run(){if(foreground&&"fees".equals(page)){refreshBalance(false);feeHandler.postDelayed(this,60000);}}};
     private int chapterIndex=-1,chapterPage;private String catalogBook="";
@@ -78,14 +78,14 @@ public final class MainActivity extends Activity {
     private boolean idle(){if(WritingService.running){toast("请先暂停写作，等待当前任务结束。");return false;}return true;}
     private void go(String t){tab=t;page="";show();}
     private boolean hasUnsavedInput(){
-        if("fees".equals(page))return billingAk!=null&&(!value(billingAk).isEmpty()||!value(billingSk).isEmpty());
+        if("fees".equals(page))return billingAk!=null&&(!value(billingAk).isEmpty()||!value(billingSk).isEmpty()||(billingExpected!=null&&!value(billingExpected).equals(billing.expectedAccount())));
         if("config".equals(page))return settingsFields!=null&&(!Arrays.equals(savedSettingsFields,settingsFields.get())||(settingsKeyInput!=null&&!value(settingsKeyInput).isEmpty()));
         return "new".equals(page)||"edit".equals(page);
     }
     private void settingsSaved(){if(settingsFields!=null)savedSettingsFields=settingsFields.get();}
     private void frame(String title,String eyebrow){
         stopFees();
-        balanceInfo=null;balanceStatus=null;billingAk=null;billingSk=null;
+        balanceInfo=null;balanceStatus=null;balanceIdentity=null;billingAk=null;billingSk=null;billingExpected=null;
         settingsFields=null;savedSettingsFields=null;settingsKeyInput=null;rootInfo=null;persistentInput=null;
         live=null;shell=column();shell.setBackgroundColor(BG);setContentView(shell);
         shell.setOnApplyWindowInsetsListener((v,insets)->{android.graphics.Insets edge=Build.VERSION.SDK_INT>=30?insets.getInsets(WindowInsets.Type.systemBars()|WindowInsets.Type.displayCutout()):null;
@@ -303,17 +303,21 @@ public final class MainActivity extends Activity {
     private void stopFees(){feeHandler.removeCallbacks(feeTick);feeEpoch++;if(balanceClient!=null)balanceClient.cancel();balanceClient=null;feesBusy=false;}
     private void fees()throws Exception{
         frame("实时费用中心","ACCOUNT / OFFICIAL BALANCE");page="fees";
-        LinearLayout account=card();text(account,"火山引擎官方账户余额",20,INK,true);
-        BalanceSnapshot cached=billing.snapshot();balanceInfo=text(account,cached==null?"尚未查询到账户余额":cached.display(),17,INK,true);
+        LinearLayout account=card();text(account,"余额接口结果与账户核对",20,INK,true);
+        BalanceSnapshot cached=billing.snapshot();balanceInfo=text(account,cached==null?"尚未查询到账户余额":CallerIdentity.check(cached,billing.identity(),billing.expectedAccount())+"\n\n"+cached.display(),17,INK,true);
+        balanceIdentity=text(account,identityText(billing.identity()),14,MUTED,false);
         balanceStatus=text(account,cached==null?"配置余额 AK/SK 后可查询。":"当前为上次成功查询的缓存；正在准备刷新。",14,MUTED,false);
         label("页面在前台时每60秒查询一次，也可立即刷新。官方账务结算可能延迟；这是账户级余额，包含同账户其他服务，不能当成本应用的精确消费。查询失败会保留上次值和时间，不显示为0。");
         button(account,"立即刷新余额",true,()->refreshBalance(true));
+        EditText expected=field(account,"官网账号 ID（保存后用于核对）",billing.expectedAccount(),"填写官网显示的主账号 ID，可留空",false,true);billingExpected=expected;
+        button(account,"保存账号 ID 并重新核对",false,()->{try{billing.expectedAccount(value(expected));show();}catch(Exception e){error(e);}});
+        button(account,"复制查询诊断（不含密钥）",false,()->{String report=CallerIdentity.diagnostic(billing.snapshot(),billing.identity(),billing.expectedAccount());android.content.ClipboardManager clipboard=(android.content.ClipboardManager)getSystemService(CLIPBOARD_SERVICE);clipboard.setPrimaryClip(ClipData.newPlainText("墨舟余额诊断",report));toast("已复制端点、账号和请求编号，不含 AK/SK。");});
         LinearLayout credentials=card();text(credentials,"余额查询凭据（与模型 Key 分开）",19,INK,true);
         String configured="尚未配置 IAM AK/SK";try{if(billing.configured())configured=billing.credentials().label();}catch(Exception e){configured="已存凭据无法读取，请重新配置。";}
         text(credentials,configured,14,MUTED,false);
         EditText ak=field(credentials,"AccessKey ID","","火山 IAM 的 AK，留空保留原配置",false,false),sk=field(credentials,"SecretAccessKey","","只保存本机，保存后不回显",false,false);
         ak.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_PASSWORD);sk.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_PASSWORD);ak.setSaveEnabled(false);sk.setSaveEnabled(false);billingAk=ak;billingSk=sk;
-        text(credentials,"模型 API Key 只能调用模型，余额接口需要单独的 IAM AK/SK。建议使用只授予 QueryBalanceAcct 余额查询权限的子账号凭据；权限以官方 IAM 支持为准。AK/SK 使用本机 Android Keystore 加密，不写入作品、导出、日志或仓库，不发送给模型。仅向固定的火山官方账务接口发出签名查询。",14,MUTED,false);
+        text(credentials,"余额与调用身份查询需要 IAM AK/SK，分别调用 QueryBalanceAcct 和 GetCallerIdentity，只向固定的火山官方端点发出签名请求。建议使用只读权限，权限以官方支持为准。AK/SK 在本机加密，不进入作品、导出、日志或模型请求；身份查询失败会明确显示未核验。",14,MUTED,false);
         button(credentials,"保存并查询余额",true,()->{try{String a=value(ak),s=value(sk);if(a.isEmpty()&&s.isEmpty()){refreshBalance(true);return;}billing.save(a,s);ak.setText("");sk.setText("");show();}catch(Exception e){error(e);}});
         button(credentials,"清除本机余额凭据与缓存",false,()->{try{stopFees();billing.clear();show();}catch(Exception e){error(e);}});
         long calls=0,tokens=0;for(JSONObject b:store.list()){calls+=b.optLong("calls");tokens+=b.optLong("tokens");}
@@ -328,12 +332,19 @@ public final class MainActivity extends Activity {
         try{credentials=billing.credentials();}catch(Exception e){if(balanceStatus!=null)balanceStatus.setText(e.getMessage());return;}
         feesBusy=true;final int epoch=feeEpoch;final BalanceClient client=new BalanceClient();balanceClient=client;balanceStatus.setText("正在查询官方余额；上次结果仍保留…");
         new Thread(()->{try{
+            CallerIdentity identity=billing.identity();String identityError="";
+            if(manual||identity==null||System.currentTimeMillis()-identity.receivedAt>86400000L||System.currentTimeMillis()<identity.receivedAt){
+                try{identity=client.identity(credentials);final CallerIdentity fresh=identity;runOnUiThread(()->{if(epoch!=feeEpoch||!foreground)return;try{billing.identity(fresh);if(balanceIdentity!=null)balanceIdentity.setText(identityText(fresh));}catch(Exception ignored){}});}
+                catch(InterruptedException e){throw e;}catch(Exception e){identity=null;identityError=e.getMessage()==null?"身份查询未成功":e.getMessage();final String failure=identityError;runOnUiThread(()->{if(epoch!=feeEpoch||!foreground)return;try{billing.clearIdentity();}catch(Exception ignored){}if(balanceIdentity!=null)balanceIdentity.setText("调用身份尚未核验。\n本次查询失败："+failure);});}
+            }
+            final CallerIdentity verified=identity;final String identityWarning=identityError;
             BalanceSnapshot result=client.query(credentials);
             runOnUiThread(()->{if(epoch!=feeEpoch||!foreground||!"fees".equals(page)||balanceInfo==null)return;
-                try{billing.snapshot(result);balanceInfo.setText(result.display());balanceStatus.setText("本次官方查询成功；前台每60秒刷新，官方入账可能延迟。");}catch(Exception e){balanceInfo.setText(result.display());balanceStatus.setText(e.getMessage());}});
+                try{billing.snapshot(result);balanceInfo.setText(CallerIdentity.check(result,verified,billing.expectedAccount())+"\n\n"+result.display());if(balanceIdentity!=null)balanceIdentity.setText(identityText(verified)+(identityWarning.isEmpty()?"":"\n本次身份查询失败："+identityWarning));balanceStatus.setText("本次余额接口返回成功；请以上方账户核对结果判断归属。前台每60秒刷新，官方入账可能延迟。");}catch(Exception e){balanceStatus.setText(e.getMessage());}});
         }catch(Exception e){runOnUiThread(()->{if(epoch==feeEpoch&&foreground&&balanceStatus!=null)balanceStatus.setText("查询未成功："+(e.getMessage()==null?"连接中断":e.getMessage())+"\n仍显示上次成功结果，稍后再试。");});}
         finally{runOnUiThread(()->{if(epoch==feeEpoch){feesBusy=false;balanceClient=null;}});}},"mozhou-balance").start();
     }
+    private String identityText(CallerIdentity identity){return identity==null?"调用身份尚未核验。":"AK 调用身份所属账号："+identity.accountId+"\n身份 ID："+identity.identityId+"\n身份类型："+identity.type+"\n身份查询时间："+new SimpleDateFormat("MM-dd HH:mm:ss",Locale.CHINA).format(new Date(identity.receivedAt));}
     private String appVersion(){try{return getPackageManager().getPackageInfo(getPackageName(),0).versionName;}catch(Exception e){return "未知版本";}}
     private void settingsPage(){
         frame("把模型，接入书桌。","SETTINGS / API & UPDATES");
