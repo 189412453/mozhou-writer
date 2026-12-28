@@ -29,7 +29,7 @@ def tools():
     for name in ['aapt2','zipalign']:(TOOL/'android-15'/name).chmod(0o755)
     return TOOL/'android-15',TOOL/'android-35/android.jar',TOOL/'ecj.jar'
 def main():
-    parser=argparse.ArgumentParser();parser.add_argument('--version-code',type=int,default=9);parser.add_argument('--version-name',default='1.2.3');a=parser.parse_args()
+    parser=argparse.ArgumentParser();parser.add_argument('--version-code',type=int,default=10);parser.add_argument('--version-name',default='1.3.0');a=parser.parse_args()
     bt,android,ecj=tools()
     if BUILD.exists():shutil.rmtree(BUILD)
     for p in ['gen','classes','dex','out']:(BUILD/p).mkdir(parents=True)
@@ -60,7 +60,7 @@ def main():
     if f"versionCode='{a.version_code}'" not in badging or f"versionName='{a.version_name}'" not in badging:
         raise SystemExit('APK manifest version does not match the release; refusing to write update metadata.')
     sha=hashlib.sha256(apk.read_bytes()).hexdigest()
-    manifest={'packageName':'cn.mozhou.writer','versionCode':a.version_code,'versionName':a.version_name,'apkUrl':f'https://github.com/189412453/mozhou-writer/releases/download/v{a.version_name}/{apk.name}','sha256':sha,'changelog':'修复流式协议数据累计超过4MB导致中断的问题；正文与协议分别限额，增加有界行/事件读取；协议超限时自动切换完整响应重试，保留已完成作品，所有重试计入调用上限。'}
+    manifest={'packageName':'cn.mozhou.writer','versionCode':a.version_code,'versionName':a.version_name,'apkUrl':f'https://github.com/189412453/mozhou-writer/releases/download/v{a.version_name}/{apk.name}','sha256':sha,'changelog':'新增费用中心：前台每60秒查询火山官方账户余额，IAM AK/SK本机加密保存；全部目标章节分页目录和跳转；正文/修订截断时自动分段恢复，保留原稿与断点。'}
     (BUILD/'out/update.json').write_text(json.dumps(manifest,ensure_ascii=False,indent=2)+'\n',encoding='utf-8')
     (BUILD/'out/SHA256SUMS').write_text(sha+'  '+apk.name+'\n')
     print('Built',apk,flush=True)

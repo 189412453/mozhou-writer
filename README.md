@@ -11,6 +11,16 @@
 - TXT / Markdown 导出，完整 JSON 作品备份与恢复。
 - 应用内检查、下载更新，核对 SHA-256、包名、版本和原签名后交给系统安装器。
 
+## 1.3.0：完整目录、截断恢复与官方余额
+
+- **目录显示全部目标章节**：工作台按总章数渲染目录，每页20章，支持上一页、下一页、跳转到指定章和定位当前进度。明确区分总章数、已规划和已完成；例如42章完成、50章已规划、总286章，后236章显示尚未规划。目录占位不写入作品，不冒充已有正文，也不会改变分批规划逻辑。
+- **正文和修订截断恢复**：遇到 `finish_reason=length`，不拼接截断的JSON、不提交半章，也不擅自提高用户的Token上限。当前生成/修订阶段改为约900字一部分、最多6部分，每段返回完整JSON并单独保存。分段再次截断时缩短该段目标、最多再请求一次；连续无效仍会暂停，保存的段落可继续。分段全部完成后校验整章，再一次替换本阶段正文，保留初稿。暂停、单步、预算耗尽和进程恢复均从剩余部分继续；主动修改正文会清空过时的分段状态。
+- **费用中心**：底部“费用”与工作台入口显示火山官方账户可用余额、现金余额、信用额度、欠费余额和冻结金额（缺失字段明确标为官方未返回）。页面前台每60秒刷新，支持立即刷新；离开页面或后台暂停查询。显示上次成功查询时间，失败保留旧值，不将未知余额显示为0。官方入账可能延迟，账户余额包含同账户其他服务，不能当作本应用精确费用。
+- **单独的余额AK/SK**：仅使用固定官方 `billing.volcengineapi.com` 的 `QueryBalanceAcct` / `2022-01-01` POST只读查询，按官方HMAC-SHA256签名。模型API Key不能查询余额。建议在IAM使用仅有余额查询权限的凭据，权限以官方支持为准。AK/SK用独立Android Keystore密钥在本机加密，保存后不回显，不进入作品、导出或日志，不发送给模型。清除凭据同时清除余额缓存；旧查询回调不能覆盖新账户结果。
+- **用量口径**：费用中心展示本机作品调用次数及已回报Token，不以Token猜测实际账单。收到usage的截断请求也计入Token；服务端未返回的用量无法统计。所有模型重试和分段仍计入原有调用上限；余额查询不计为模型生成调用，不自动提高预算。
+
+签名及接口对照火山官方Python SDK：[余额动作/版本](https://github.com/volcengine/volcengine-python-sdk/blob/master/volcenginesdkbilling/api/billing_api.py)、[余额字段](https://github.com/volcengine/volcengine-python-sdk/blob/master/volcenginesdkbilling/models/query_balance_acct_response.py)、[SignerV4](https://github.com/volcengine/volcengine-python-sdk/blob/master/volcenginesdkcore/signv4.py)、[billing全局端点](https://github.com/volcengine/volcengine-python-sdk/blob/master/volcenginesdkcore/endpoint/providers/default_provider.py)。测试使用官方SDK固定时间生成的签名样例、合成账务响应和模拟HTTPS，无真实用户凭据。未验证用户账户权限、真实余额或红米手机上的新界面。
+
 ## 1.2.3：流式协议与正文大小分离
 
 - 修复旧版把所有 SSE 行（包括每个片段重复的协议字段、心跳和思考事件）累计进 4 Mi 字符上限的问题。长协议不再直接等同于长正文；实时通知仍只显示实际正文与思考字符数。
