@@ -24,6 +24,7 @@ public final class MainActivity extends Activity {
     private Store store;private Settings settings;
     private String tab="作品";private String page="";
     private TextView live;
+    private int chapterIndex=-1;
     private boolean received, testing;
     private String pendingExport;
     private JSONObject selected()throws Exception {String id=settings.selected();if(id.isEmpty())throw new Exception("请先选择或创建一部作品。");return store.load(id);}
@@ -36,9 +37,10 @@ public final class MainActivity extends Activity {
         if(state!=null){tab=state.getString("tab","作品");pendingExport=state.getString("pendingExport");}
         getWindow().setStatusBarColor(BG);getWindow().setNavigationBarColor(BG);
         IntentFilter f=new IntentFilter(WritingService.CHANGE);if(Build.VERSION.SDK_INT>=33)registerReceiver(receiver,f,Context.RECEIVER_NOT_EXPORTED);else registerReceiver(receiver,f);received=true;
-        show();String warning=getSharedPreferences("health",0).getString("error","");if(!warning.isEmpty())alert("存储提醒",warning);
+        String restore=state==null?"":state.getString("page","");chapterIndex=state==null?-1:state.getInt("chapterIndex",-1);
+        if("new".equals(restore))newBook();else if("edit".equals(restore)&&chapterIndex>=0)editChapter(chapterIndex);else if("chapter".equals(restore)&&chapterIndex>=0)chapter(chapterIndex);else if("details".equals(restore))details();else show();String warning=getSharedPreferences("health",0).getString("error","");if(!warning.isEmpty())alert("存储提醒",warning);
     }
-    @Override protected void onSaveInstanceState(Bundle b){super.onSaveInstanceState(b);b.putString("tab",tab);if(pendingExport!=null)b.putString("pendingExport",pendingExport);}
+    @Override protected void onSaveInstanceState(Bundle b){super.onSaveInstanceState(b);b.putString("tab",tab);b.putString("page",page);b.putInt("chapterIndex",chapterIndex);if(pendingExport!=null)b.putString("pendingExport",pendingExport);}
     @Override public void onDestroy(){if(received)unregisterReceiver(receiver);super.onDestroy();}
     private int dp(float n){return (int)(getResources().getDisplayMetrics().density*n+.5f);}
     private GradientDrawable bg(int color,int radius,boolean border){GradientDrawable d=new GradientDrawable();d.setColor(color);d.setCornerRadius(dp(radius));if(border)d.setStroke(dp(1),0xFFCED8C7);return d;}
@@ -52,7 +54,7 @@ public final class MainActivity extends Activity {
         LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(-1,-2);p.topMargin=dp(4);p.bottomMargin=dp(6);parent.addView(b,p);b.setOnClickListener(v->{try{action.run();}catch(Exception e){error(e);}});return b;
     }
     private EditText field(LinearLayout parent,String label,String value,String hint,boolean multiline,boolean numeric){
-        text(parent,label,14,INK,true);EditText e=new EditText(this);e.setTextSize(16);e.setTextColor(INK);e.setHintTextColor(MUTED);e.setHint(hint);e.setText(value);
+        text(parent,label,14,INK,true);EditText e=new EditText(this);e.setId(0x01000000|(label.hashCode()&0x00FFFFFF));e.setTextSize(16);e.setTextColor(INK);e.setHintTextColor(MUTED);e.setHint(hint);e.setText(value);
         e.setInputType(numeric?InputType.TYPE_CLASS_NUMBER:InputType.TYPE_CLASS_TEXT|(multiline?InputType.TYPE_TEXT_FLAG_MULTI_LINE|InputType.TYPE_TEXT_FLAG_CAP_SENTENCES:InputType.TYPE_TEXT_FLAG_CAP_SENTENCES));
         e.setSingleLine(!multiline);e.setGravity(Gravity.TOP);if(multiline){e.setMinLines(4);e.setMaxLines(10);}e.setPadding(dp(12),dp(12),dp(12),dp(12));e.setBackground(bg(Color.WHITE,10,true));
         LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(-1,-2);p.bottomMargin=dp(18);parent.addView(e,p);return e;
@@ -159,7 +161,7 @@ public final class MainActivity extends Activity {
         text(body,"全书分卷",20,INK,true);JSONArray arcs=b.getJSONArray("arcs");for(int i=0;i<arcs.length();i++){JSONObject a=arcs.getJSONObject(i);LinearLayout c=card();text(c,"第"+(i+1)+"卷  "+a.optString("title"),18,INK,true);text(c,a.optString("goal"),15,INK,false);}
         button(body,"返回工作台",false,()->go("工作台"));
     }catch(Exception e){error(e);}}
-    private void chapter(int index){try{
+    private void chapter(int index){chapterIndex=index;try{
         JSONObject b=selected();JSONObject c=b.getJSONArray("chapters").getJSONObject(index);page="chapter";frame("第"+(index+1)+"章 "+c.optString("title"),"READ / REVIEW / REVISE");
         label(c.optString("beats"));TextView t=text(body,c.optString("text").isEmpty()?"本章尚未生成正文。":c.optString("text"),18,INK,false);t.setLineSpacing(dp(9),1.15f);t.setTextIsSelectable(true);
         button(body,"查看本章检查与记忆",false,()->alert("检查记录",(c.has("review")?"初次审校：\n"+c.optJSONObject("review").toString()+"\n\n":"")+(c.has("verified")?"复核：\n"+c.optJSONObject("verified")+"\n\n":"")+(c.has("recheck")?"二次复核：\n"+c.optJSONObject("recheck")+"\n\n":"")+"人物与故事记忆：\n"+c.optString("summary","尚未生成")));
@@ -168,7 +170,7 @@ public final class MainActivity extends Activity {
         else if(!c.optString("text").isEmpty())label("已有后续正文，本章提供阅读。为保持后文连贯，请在备份后整理修订；当前编辑入口用于最近生成的一章。");
         button(body,"返回工作台",false,()->go("工作台"));
     }catch(Exception e){error(e);}}
-    private void editChapter(int index){try{
+    private void editChapter(int index){chapterIndex=index;try{
         JSONObject b=selected();JSONObject c=b.getJSONArray("chapters").getJSONObject(index);page="edit";frame("修订第"+(index+1)+"章","MANUAL EDIT / KEEP YOUR VOICE");
         label("保存后会重新检查本章并更新故事记忆。初稿会保留。若你已逐字检查，也可选择“人工确认通过”。");
         EditText e=field(body,"正文",c.optString("text"),"输入完整正文",true,false);e.setMaxLines(25);e.setMinLines(12);
@@ -216,7 +218,7 @@ public final class MainActivity extends Activity {
         page="config";EditText base=field(body,"API 地址",settings.base(),Settings.DEFAULT_BASE,false,false);
         EditText model=field(body,"模型 ID / 接入点 ID",settings.model(),"从火山方舟控制台复制，例如 ep-… 或模型 ID",false,false);
         boolean has=false;try{has=!settings.key().isEmpty();}catch(Exception ex){label("已保存的 Key 无法解密，请重新填写。");}
-        EditText key=field(body,"API Key（仅本机加密保存）","",has?"已保存；留空保留原 Key":"粘贴你的火山方舟 API Key",false,false);key.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        EditText key=field(body,"API Key（仅本机加密保存）","",has?"已保存；留空保留原 Key":"粘贴你的火山方舟 API Key",false,false);key.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_PASSWORD);key.setSaveEnabled(false);
         EditText max=field(body,"单次输出 Token 上限（受模型限制）",""+settings.maxTokens(),"8192",false,true);
         CheckBox thinking=new CheckBox(this);thinking.setText("显式关闭深度思考（仅支持该参数的模型）");thinking.setTextColor(INK);thinking.setChecked(settings.disableThinking());body.addView(thinking);
         label("默认不发送 thinking 参数，兼容更多模型。若模型只输出思考没有正文，可勾选后测试；如提示参数不支持，请取消勾选。\n小说、设定及必要前文会发往上述 API 地址。Key 不写入导出文件、日志或仓库。请从官方控制台获取 Key，勿使用豆包聊天 App 的登录口令。");
