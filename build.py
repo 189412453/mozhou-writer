@@ -29,13 +29,13 @@ def tools():
     for name in ['aapt2','zipalign']:(TOOL/'android-15'/name).chmod(0o755)
     return TOOL/'android-15',TOOL/'android-35/android.jar',TOOL/'ecj.jar'
 def main():
-    parser=argparse.ArgumentParser();parser.add_argument('--version-code',type=int,default=1);parser.add_argument('--version-name',default='1.0.0');a=parser.parse_args()
+    parser=argparse.ArgumentParser();parser.add_argument('--version-code',type=int,default=2);parser.add_argument('--version-name',default='1.1.0');a=parser.parse_args()
     bt,android,ecj=tools()
     if BUILD.exists():shutil.rmtree(BUILD)
     for p in ['gen','classes','dex','out']:(BUILD/p).mkdir(parents=True)
     run([bt/'aapt2','compile','--dir',ROOT/'app/src/main/res','-o',BUILD/'resources.zip'])
     run([bt/'aapt2','link','-o',BUILD/'resources.apk','-I',android,'--manifest',ROOT/'app/src/main/AndroidManifest.xml','--java',BUILD/'gen',
-         '--version-code',a.version_code,'--version-name',a.version_name,BUILD/'resources.zip'])
+         '--replace-version','--version-code',a.version_code,'--version-name',a.version_name,BUILD/'resources.zip'])
     sources=sorted((ROOT/'app/src/main/java').rglob('*.java'))+sorted((BUILD/'gen').rglob('*.java'))
     run(['java','-jar',ecj,'-8','-encoding','UTF-8','-warn:none','-cp',android,'-d',BUILD/'classes',*sources])
     jar=BUILD/'classes.jar'
@@ -56,8 +56,11 @@ def main():
     apk=BUILD/'out'/f'Mozhou-Writer-{a.version_name}.apk'
     run(['java','-jar',bt/'lib/apksigner.jar','sign','--ks',key,'--ks-key-alias','mozhou','--ks-pass','file:'+str(password),'--out',apk,aligned])
     run(['java','-jar',bt/'lib/apksigner.jar','verify','--verbose',apk])
+    badging=subprocess.check_output([str(bt/'aapt2'),'dump','badging',str(apk)],text=True)
+    if f"versionCode='{a.version_code}'" not in badging or f"versionName='{a.version_name}'" not in badging:
+        raise SystemExit('APK manifest version does not match the release; refusing to write update metadata.')
     sha=hashlib.sha256(apk.read_bytes()).hexdigest()
-    manifest={'packageName':'cn.mozhou.writer','versionCode':a.version_code,'versionName':a.version_name,'apkUrl':f'https://github.com/189412453/mozhou-writer/releases/download/v{a.version_name}/{apk.name}','sha256':sha,'changelog':'墨舟写作：豆包 API 接入、逐章自动写作与审校、断点继续、作品导出及应用内更新。'}
+    manifest={'packageName':'cn.mozhou.writer','versionCode':a.version_code,'versionName':a.version_name,'apkUrl':f'https://github.com/189412453/mozhou-writer/releases/download/v{a.version_name}/{apk.name}','sha256':sha,'changelog':'新增 TXT / EPUB 参考书导入、全文分段分析、借鉴方向及断点继续；改进 API Key 输入检查和 HTTP 401 认证诊断。'}
     (BUILD/'out/update.json').write_text(json.dumps(manifest,ensure_ascii=False,indent=2)+'\n',encoding='utf-8')
     (BUILD/'out/SHA256SUMS').write_text(sha+'  '+apk.name+'\n')
     print('Built',apk,flush=True)
