@@ -130,7 +130,7 @@ public final class MainActivity extends Activity {
         EditText count=field(body,"总章节数（1—300）","20","20",false,true);
         EditText words=field(body,"每章目标字数（500—5000，实际会浮动）","2000","2000",false,true);
         EditText budget=field(body,"API 调用次数上限（包含重试，不是金额上限）","200","200",false,true);
-        label("通常每章需要 5—8 次请求，格式不正确时会对当前阶段最多再请求一次，另有设定、大纲与完结检查。建议先用 2—3 章试写，确认效果和费用，再创建长篇。小说与设定会发送给你配置的 API 服务。");
+        label("通常每章需要 5 次请求；审校有问题会自动修复、必要时重写，最多 13 次（另计网络和格式重试）。达到修复上限会保留检查提醒并继续，不要求人工确认。另有设定、大纲与完结检查，所有调用仍受本书上限限制。小说与设定会发送给你配置的 API 服务。");
         button(body,"创建作品",true,()->{try{
             if(value(premise).length()<10)throw new Exception("请至少写10个字，说明小说的主要要求。");
             int n=number(count,1,300),w=number(words,500,5000),budgetValue=number(budget,5,10000);
@@ -146,6 +146,7 @@ public final class MainActivity extends Activity {
         LinearLayout c=card();live=text(c,status(b),16,INK,true);
         ProgressBar progress=new ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal);progress.setMax(b.optInt("count"));progress.setProgress(Book.completed(b));progress.setProgressTintList(ColorStateList.valueOf(GREEN));c.addView(progress,new LinearLayout.LayoutParams(-1,dp(12)));
         if(b.has("error"))text(c,b.optString("error"),14,0xFF9A4A33,false);
+        if(Book.warnings(b)>0)text(c,Book.warnings(b)+" 章已自动完成并保留检查提醒，可在章节记录中查看，不影响继续写作。",14,0xFF9A4A33,false);
         if(WritingService.running){button(c,"暂停写作",true,()->{startService(new Intent(this,WritingService.class).setAction("pause"));toast("正在暂停，已完成阶段会保留。");});}
         else if(!"已完结".equals(b.optString("status"))){
             button(c,"自动写到全书结束",true,()->start(false));button(c,"只执行下一步",false,()->start(true));
@@ -159,7 +160,7 @@ public final class MainActivity extends Activity {
         for(int i=0;i<cs.length();i++){
             final int index=i;JSONObject chapter=cs.getJSONObject(i);LinearLayout card=card();
             text(card,"第"+(i+1)+"章  "+chapter.optString("title"),17,INK,true);
-            text(card,chapter.optBoolean("done")?"已完成 · "+chapter.optString("text").length()+" 字":chapter.optString("text").isEmpty()?"已规划":"写作 / 检查中 · "+chapter.optString("text").length()+" 字",13,MUTED,false);
+            text(card,chapter.optBoolean("done")?("warnings".equals(chapter.optString("qualityStatus"))?"已完成 · 留有检查提醒 · ":"已完成 · ")+chapter.optString("text").length()+" 字":chapter.optString("text").isEmpty()?"已规划":"写作 / 检查中 · "+chapter.optString("text").length()+" 字",13,MUTED,false);
             button(card,"阅读与检查记录",false,()->chapter(index));
         }
         if(!b.optString("audit").isEmpty()){LinearLayout report=card();text(report,"完结检查报告",20,INK,true);text(report,b.optString("audit"),15,INK,false).setTextIsSelectable(true);}
@@ -171,7 +172,7 @@ public final class MainActivity extends Activity {
             if(!idle())return;JSONObject b=selected();if(settings.model().isEmpty()||settings.key().isEmpty())throw new Exception("请先在设置中保存 API Key 和模型 ID，并测试连接。");
             if(!notificationsAllowed())toast("通知权限未开启，可在设置中开启实时进度通知。");
             new AlertDialog.Builder(this).setTitle(single?"执行下一步":"开始自动写作")
-             .setMessage((single?"执行一个生成或检查阶段后暂停。":"将自动生成设定、大纲和全部章节，逐章检查修订，完成结尾。")+
+             .setMessage((single?"执行一个生成或检查阶段后暂停。":"将自动生成设定、大纲和全部章节，逐章检查、修复，必要时重写。达到修复上限会保留检查提醒并继续，无需人工确认。")+
                 referenceConsent(b)+"\n\n本书最多调用 "+b.optInt("budget")+" 次，目前已调用 "+b.optInt("calls")+" 次。每次按你的 API 账号计费，次数上限不等于费用上限。首次写作建议先试写。\n\n锁屏后能否持续运行取决于系统后台限制；强制停止或重启后需手动继续。")
              .setNegativeButton("取消",null).setPositiveButton("开始",(d,w)->{Intent i=new Intent(this,WritingService.class).putExtra("id",b.optString("id")).putExtra("single",single);startForegroundService(i);toast("写作任务已启动。");new Handler().postDelayed(()->{if(!isFinishing()&&page.isEmpty())show();},500);}).show();
         }catch(Exception e){error(e);}
@@ -192,12 +193,23 @@ public final class MainActivity extends Activity {
     private void chapter(int index){chapterIndex=index;try{
         JSONObject b=selected();JSONObject c=b.getJSONArray("chapters").getJSONObject(index);page="chapter";frame("第"+(index+1)+"章 "+c.optString("title"),"READ / REVIEW / REVISE");
         label(c.optString("beats"));TextView t=text(body,c.optString("text").isEmpty()?"本章尚未生成正文。":c.optString("text"),18,INK,false);t.setLineSpacing(dp(9),1.15f);t.setTextIsSelectable(true);
-        button(body,"查看本章检查与记忆",false,()->alert("检查记录",(c.has("review")?"初次审校：\n"+c.optJSONObject("review").toString()+"\n\n":"")+(c.has("verified")?"复核：\n"+c.optJSONObject("verified")+"\n\n":"")+(c.has("recheck")?"二次复核：\n"+c.optJSONObject("recheck")+"\n\n":"")+"人物与故事记忆：\n"+c.optString("summary","尚未生成")));
+        if(c.has("qualityWarning"))label(c.optString("qualityWarning"));
+        button(body,"查看本章检查与记忆",false,()->alert("检查记录",chapterChecks(c)));
         int last=-1;JSONArray all=b.getJSONArray("chapters");for(int i=0;i<all.length();i++)if(!all.getJSONObject(i).optString("text").isEmpty())last=i;
         if(last==index)button(body,"编辑本章",false,()->{if(idle())editChapter(index);});
         else if(!c.optString("text").isEmpty())label("已有后续正文，本章提供阅读。为保持后文连贯，请在备份后整理修订；当前编辑入口用于最近生成的一章。");
         button(body,"返回工作台",false,()->go("工作台"));
     }catch(Exception e){error(e);}}
+    private String chapterChecks(JSONObject c){try{
+        StringBuilder s=new StringBuilder();
+        for(String key:new String[]{"review","verified","recheck","finalReview"})if(c.has(key))s.append(key.equals("review")?"初次审校":key.equals("verified")?"复核":key.equals("recheck")?"二次复核":"最终保留稿的复核").append("：\n").append(c.getJSONObject(key)).append("\n\n");
+        JSONObject recovery=c.optJSONObject("autoRecovery");if(recovery!=null){JSONArray attempts=recovery.getJSONArray("attempts");
+            for(int i=0;i<attempts.length();i++){JSONObject a=attempts.getJSONObject(i);s.append("自动追加第").append(i+1).append("轮（").append("rewrite".equals(a.optString("mode"))?"重写":"定向修复").append("）：\n").append(a.has("audit")?a.getJSONObject("audit"):"稿件已保存，等待复检").append("\n\n");}
+            if(recovery.has("selectedRound"))s.append("保留候选：").append(recovery.optInt("selectedRound")==0?"二次修订稿":"自动追加第"+recovery.optInt("selectedRound")+"轮稿件").append("\n\n");
+        }
+        if(c.has("qualityWarning"))s.append(c.optString("qualityWarning")).append("\n\n");
+        return s.append("人物与故事记忆：\n").append(c.optString("summary","尚未生成")).toString();
+    }catch(Exception e){return "检查记录读取失败，请备份作品后重试。";}}
     private void editChapter(int index){chapterIndex=index;try{
         JSONObject b=selected();JSONObject c=b.getJSONArray("chapters").getJSONObject(index);page="edit";frame("修订第"+(index+1)+"章","MANUAL EDIT / KEEP YOUR VOICE");
         label("保存后会重新检查本章并更新故事记忆。初稿会保留。若你已逐字检查，也可选择“人工确认通过”。");
@@ -210,6 +222,7 @@ public final class MainActivity extends Activity {
     private void saveChapter(JSONObject b,JSONObject c,EditText e,boolean approved){try{
         if(!idle())return;if(value(e).length()<200)throw new Exception("正文至少200字。");
         c.put("text",value(e)).put("done",false);c.remove("summary");c.remove("review");c.remove("verified");c.remove("recheck");c.remove("repaired");c.remove("revised");
+        c.remove("autoRecovery");c.remove("finalReview");c.remove("qualityStatus");c.remove("qualityWarning");
         if(approved)c.put("review",new JSONObject().put("issues",new JSONArray()).put("human",true)).put("revised",true).put("verified",new JSONObject().put("ok",true).put("issues",new JSONArray()).put("human",true));
         b.put("status","已暂停").put("audit","");b.remove("error");Book.log(b,approved?"用户人工确认最近章节":"用户修改最近章节，等待重新审校");store.save(b);go("工作台");
     }catch(Exception ex){error(ex);}}
@@ -323,7 +336,7 @@ public final class MainActivity extends Activity {
         String[][] steps={{"导入参考书创作","新建作品 → 导入参考书（TXT / EPUB）→ 填写借鉴方向与新书要求 → 创建并开始。参考书会逐段分析并保存进度，再生成新书设定、大纲与正文。分析计入调用上限，开始前会展示费用说明。可在作品要求与设定中查看创作指南。"},{"01  接入你的模型","设置 → API 地址、Key、已开通的模型 ID → 保存并测试。费用由你的火山方舟账户承担，与 ChatGPT 订阅分开。"},
             {"02  写下具体要求","作品 → 开始新作品。描述主角想要什么、遇到什么阻碍、你喜欢的节奏、叙述视角和希望的结局。章节数与文风创建后固定。"},
             {"03  自动完成全书","自动模式依次完成设定、全书分卷、每卷章节规划、初稿、检查、修订、复核、故事记忆和最终结局。单步模式每执行一个阶段就暂停，方便你先看效果。"},
-            {"04  发现问题会处理","检查关注人物称谓、时间线、物品去向、能力边界、重复剧情、套话与病句。复核不通过会再修订一次；仍有问题会暂停，避免反复消耗额度。你可以编辑最近一章或人工确认。"},
+            {"04  全自动修复与继续","检查区分实质问题和可选润色。二次修订仍有问题时，自动追加两轮定向修复和一轮完整重写，每轮独立复检并保存。仍未通过则保留报告问题较少的稿件，明确标注检查提醒并继续下一章，不要求人工确认；这不代表审校通过。所有请求受调用上限限制，网络、认证或无效输出仍可能暂停。"},
             {"05  暂停与断点继续","每个已完成阶段都会保存。断网会有限重试；异常后暂停并显示原因。暂停中的请求可能已被服务端计费。普通进程回收后会尝试从保存阶段恢复；强制停止或手机重启后，打开作品手动继续。"},
             {"06  红米后台运行","在系统应用设置允许通知、后台运行和自启动，将电池策略设为允许后台活动，并可在最近任务中锁定。不同系统版本名称可能不同。系统仍可能终止任务；已保存进度可继续。长篇建议联网充电并定期查看。"},
             {"07  用量与输出限制","调用次数是保险线，不是人民币预算。超时重试也可能计费，回报 Token 可能不含失败请求。请在模型服务商处设置额度/预算。正文被截断会暂停，可提高 Token 上限或减少每章字数；实际字数会浮动。"},

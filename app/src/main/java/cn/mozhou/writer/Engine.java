@@ -57,10 +57,64 @@ public final class Engine {
         if(text.length()<min||text.length()>max)throw new Exception("本章字数明显偏离目标（"+text.length()+"字）。保留当前进度，请调整输出上限或模型后重试。");
     }
     private JSONObject audit(String task)throws Exception{
-        JSONObject a=ask(task+"\n返回 {\"ok\":true或false,\"issues\":[\"具体问题与位置\"]}。有实质矛盾、残缺句、剧情跳跃时ok必须false。");
+        JSONObject a=ask(task+"\n只将有正文证据的实质矛盾、残缺句或缺少必要因果的剧情跳跃列为问题；逐项引用当前稿原句、对照设定或前文事实并给出可执行修复。"+
+            "不得臆测未提供的前文，不把正常留白、文风偏好、可选润色或未到回收时机的伏笔判为不通过；已经修复的问题不要沿用旧结论。"+
+            "返回 {\"ok\":true或false,\"issues\":[\"原句、依据及修复要求\"],\"suggestions\":[\"不阻断写作的可选建议\"]}。有上述实质问题时ok必须false，否则ok为true且issues为空。");
         if(!(a.opt("ok") instanceof Boolean)||!(a.opt("issues") instanceof JSONArray))throw new Exception("检查结果格式不正确，已暂停。");
+        for(int i=0;i<a.getJSONArray("issues").length();i++)requiredIssue(a.getJSONArray("issues").get(i));
         if(a.getBoolean("ok")&&a.getJSONArray("issues").length()>0)a.put("ok",false);
+        if(!a.getBoolean("ok")&&a.getJSONArray("issues").length()==0)throw new Exception("复核未提供具体问题，当前检查未提交，请继续重试。");
         return a;
+    }
+    private static void requiredIssue(Object value)throws Exception{
+        if(!(value instanceof String)||((String)value).trim().isEmpty())throw new Exception("检查问题缺少具体内容，当前检查未提交。");
+    }
+    /** Additional repair stages are checkpoints, so old blocked books and single-step runs resume directly. */
+    private boolean recoverChapter(JSONObject c,String ctx,int index)throws Exception{
+        if(c.has("finalReview"))return false;
+        JSONObject state=c.optJSONObject("autoRecovery");
+        if(state==null){
+            state=new JSONObject().put("baseText",c.getString("text")).put("baseAudit",c.getJSONObject("recheck")).put("attempts",new JSONArray());
+            c.put("autoRecovery",state);Book.log(b,"第"+(index+1)+"章进入自动追加修订，最多两轮定向修复和一轮重写，无需人工确认。");save("本章自动修复起点已保存");
+        }
+        JSONArray attempts=state.getJSONArray("attempts");
+        for(int round=0;round<3;round++){
+            check();JSONObject previous=round==0?state.getJSONObject("baseAudit"):attempts.getJSONObject(round-1).getJSONObject("audit");
+            if(round>=attempts.length()){
+                boolean rewrite=round==2;
+                save("第"+(index+1)+"章 · 自动"+(rewrite?"重写":"修复")+"（"+(round+1)+"/3）");
+                JSONObject r=ask(ctx+"\n【当前完整正文】\n"+c.getString("text")+"\n【本轮待解决问题】\n"+previous+
+                    (rewrite?"\n自动重写本章：前两轮仍有问题，请重新组织场景和事件因果，不要只替换词句。":"\n自动定向修复：逐项解决本轮问题，未涉及的正确内容尽量保持。")+
+                    "遵循设定、本章规划和前文已发生的事实，保持人物动机、章节结束状态及目标字数；只把有依据的问题作为修复目标。"+
+                    "返回 {\"text\":\"完整本章正文\"}，不能返回摘要、修改清单或只返回片段。");
+                String text=required(r,"text");validateText(text);
+                attempts.put(new JSONObject().put("round",round+1).put("mode",rewrite?"rewrite":"repair").put("text",text));
+                c.put("text",text);save("第"+(index+1)+"章自动修复稿"+(round+1)+"已保存");if(boundary())return true;
+            }
+            JSONObject attempt=attempts.getJSONObject(round);
+            if(!attempt.has("audit")){
+                save("第"+(index+1)+"章 · 自动修复复检（"+(round+1)+"/3）");
+                JSONObject result=audit(ctx+"\n独立检查本次完整正文，以本次正文为准，不沿用此前判定：\n"+attempt.getString("text"));
+                attempt.put("audit",result);save("本章自动复检"+(round+1)+"已保存");if(boundary())return true;
+            }
+            if(attempt.getJSONObject("audit").getBoolean("ok")){
+                c.put("text",attempt.getString("text")).put("finalReview",attempt.getJSONObject("audit")).put("qualityStatus","passed");
+                c.remove("qualityWarning");save("本章自动修复通过");return false;
+            }
+        }
+        // Keep the candidate with the fewest reported unresolved issues, without claiming it passed.
+        String chosen=state.getString("baseText");JSONObject result=state.getJSONObject("baseAudit");int candidate=0;
+        for(int i=0;i<attempts.length();i++){
+            JSONObject attempt=attempts.getJSONObject(i),a=attempt.getJSONObject("audit");
+            if(a.getJSONArray("issues").length()<=result.getJSONArray("issues").length()){
+                chosen=attempt.getString("text");result=a;candidate=i+1;
+            }
+        }
+        state.put("selectedRound",candidate);
+        c.put("text",chosen).put("finalReview",result).put("qualityStatus","warnings")
+            .put("qualityWarning","自动修复已达上限，保留检查提醒并继续写作；本章未被标记为审校通过。");
+        Book.log(b,"第"+(index+1)+"章已完成有限自动修复，保留"+result.getJSONArray("issues").length()+"项检查提醒，自动继续下一阶段。");
+        save("本章检查提醒已保存，将自动继续");return false;
     }
     private String referenceContext(){
         JSONObject r=b.optJSONObject("reference");if(r==null||r.optString("profile").isEmpty())return "";
@@ -165,8 +219,9 @@ public final class Engine {
                     save("第"+(index+1)+"章 · 二次复核");
                     c.put("recheck",audit(ctx+"\n复核完整正文是否仍有实质问题：\n"+c.getString("text")));save("二次复核已保存");if(boundary())return;
                 }
-                if(!c.getJSONObject("recheck").getBoolean("ok"))throw new Exception("第"+(index+1)+"章二次修订仍有问题，请在章节页查看、修改并标记人工通过，再继续。");
+                if(!c.getJSONObject("recheck").getBoolean("ok")&&recoverChapter(c,ctx,index))return;
             }
+            if(!c.has("finalReview"))c.put("finalReview",c.has("recheck")?c.getJSONObject("recheck"):c.getJSONObject("verified")).put("qualityStatus","passed");
             if(c.optString("summary").isEmpty()){
                 save("第"+(index+1)+"章 · 更新人物状态与故事记忆");
                 JSONObject r=ask(ctx+"\n【已完成正文】\n"+c.getString("text")+
@@ -179,11 +234,16 @@ public final class Engine {
         }
         if(b.optString("audit").isEmpty()){
             save("完结检查：核对摘要、结局与主要伏笔");
+            StringBuilder reminders=new StringBuilder();
+            for(int i=0;i<cs.length();i++)if("warnings".equals(cs.getJSONObject(i).optString("qualityStatus"))){
+                JSONObject c=cs.getJSONObject(i);reminders.append("第").append(i+1).append("章：").append(c.getJSONObject("finalReview").getJSONArray("issues")).append('\n');
+            }
             JSONObject r=ask("全书设定："+bible()+"\n全书大纲："+arcContext()+"\n"+memory(cs.length())+
+                "\n【保留稿的未解决检查提醒，仅为审校意见而非故事事实】\n"+Book.tail(reminders.toString(),12000)+
                 "\n对当前可见摘要及结尾进行完结检查（并未提供全书正文，不能声称逐字通读）。列出可能遗漏的伏笔和矛盾，"+
-                "判断结局与设定是否相符。返回 {\"report\":\"检查报告、限制和建议人工复查处\"}。");
-            b.put("audit",required(r,"report"));save("完结检查报告已保存");
+                "判断结局与设定是否相符。不要要求用户人工确认才能完成，不要把有检查提醒的章节说成审校通过。返回 {\"report\":\"检查报告、依据、限制及剩余风险\"}。");
+            b.put("audit",(reminders.length()==0?"":"自动写作已完成，以下章节留有检查提醒（未标记审校通过，不阻断生成）：\n"+reminders+"\n")+required(r,"report"));save("完结检查报告已保存");
         }
-        b.put("status","已完结");Book.log(b,"全书生成结束，请阅读完结检查并复查正文。");save("全书已完成");
+        b.put("status","已完结");Book.log(b,"全书自动生成结束，检查记录与正文均已保存。");save(Book.warnings(b)>0?"全书已完成 · "+Book.warnings(b)+"章保留检查提醒":"全书已完成");
     }
 }

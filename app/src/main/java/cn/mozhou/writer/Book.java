@@ -24,6 +24,11 @@ public final class Book {
         if(cs!=null)for(int i=0;i<cs.length();i++)n+=cs.optJSONObject(i).optString("text").length();
         return n;
     }
+    public static int warnings(JSONObject b){
+        int n=0;JSONArray cs=b.optJSONArray("chapters");
+        if(cs!=null)for(int i=0;i<cs.length();i++)if(cs.optJSONObject(i).optBoolean("done")&&"warnings".equals(cs.optJSONObject(i).optString("qualityStatus")))n++;
+        return n;
+    }
     public static String export(JSONObject b, boolean markdown) {
         StringBuilder s=new StringBuilder();String h=markdown?"# ":"";
         s.append(h).append(b.optString("title")).append("\n\n");
@@ -33,6 +38,7 @@ public final class Book {
             if(c.optString("text").isEmpty())continue;
             s.append(markdown?"## ":"").append("第").append(i+1).append("章 ").append(c.optString("title"));
             if(!c.optBoolean("done"))s.append("（待检查）");
+            else if("warnings".equals(c.optString("qualityStatus")))s.append("（留有检查提醒）");
             s.append("\n\n").append(c.optString("text")).append("\n\n");
         }
         return s.toString();
