@@ -19,7 +19,7 @@ public final class Api {
     public void cancel(){cancelled=true;HttpsURLConnection a=active;if(a!=null)a.disconnect();}
     public Result call(Settings s,String system,String user,int max)throws Exception {
         if(cancelled)throw new InterruptedException("已暂停");
-        String key=s.key();if(key.isEmpty())throw new Failure("请先在设置中保存 API Key。",false);
+        String key=Credentials.key(s.key());if(key.isEmpty())throw new Failure("请先在设置中保存 API Key。",false);
         Settings.https(s.base());if(s.model().isEmpty())throw new Failure("请填写模型 ID。",false);
         HttpsURLConnection c=(HttpsURLConnection)new URL(s.base()+"/chat/completions").openConnection();active=c;
         try{
@@ -32,9 +32,9 @@ public final class Api {
             try(OutputStream out=c.getOutputStream()){out.write(data);}
             int code=c.getResponseCode();if(cancelled)throw new InterruptedException("已暂停");
             if(code!=200){
-                String msg=code==401?"API Key 无效或已失效":code==403?"账号没有该模型的调用权限":code==404?"API 地址或模型 ID 不存在":code==429?"请求限流或余额/额度不足":code>=500?"服务端暂时异常":code==400?"请求参数不受模型支持，请检查输出上限及关闭深度思考选项":"API 请求失败";
-                // Raw upstream error bodies can contain secrets or prompts; keep them out of logs/UI.
-                throw new Failure(msg+"（HTTP "+code+"）",code==429||code>=500);
+                String body="";try{InputStream err=c.getErrorStream();if(err!=null)body=read(err,64*1024);}catch(IOException ignored){}
+                String id=c.getHeaderField("X-Request-Id");if(id==null)id=c.getHeaderField("X-Tt-Logid");
+                throw new Failure(ApiErrors.describe(code,body.replace(key,"[已隐藏]"),id==null?null:id.replace(key,"[已隐藏]")),code==429||code>=500);
             }
             String raw=read(c.getInputStream(),4*1024*1024);JSONObject response=new JSONObject(raw);
             JSONObject choice=response.getJSONArray("choices").getJSONObject(0);

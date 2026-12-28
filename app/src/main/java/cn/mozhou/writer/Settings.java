@@ -44,7 +44,8 @@ public final class Settings {
         if(model.trim().isEmpty())throw new Exception("请填写已开通的模型 ID / 接入点 ID。");
         if(max<1024||max>32768)throw new Exception("输出 Token 上限须为 1024—32768，并且不能超过模型限制。");
         SharedPreferences.Editor e=p.edit().putString("base",base).putString("model",model.trim()).putString("update",update.trim()).putInt("maxTokens",max).putBoolean("disableThinking",thinking);
-        if(!newKey.trim().isEmpty()){
+        newKey=Credentials.key(newKey);
+        if(!newKey.isEmpty()){
             Cipher c=Cipher.getInstance("AES/GCM/NoPadding");c.init(Cipher.ENCRYPT_MODE,secret());
             e.putString("key",Base64.encodeToString(c.getIV(),Base64.NO_WRAP)+":"+Base64.encodeToString(c.doFinal(newKey.trim().getBytes("UTF-8")),Base64.NO_WRAP));
         }

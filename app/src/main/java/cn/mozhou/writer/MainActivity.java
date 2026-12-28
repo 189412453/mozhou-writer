@@ -27,8 +27,10 @@ public final class MainActivity extends Activity {
     private int chapterIndex=-1;
     private boolean received, testing;
     private String pendingExport;
+    private volatile JSONObject referenceDraft;private TextView referenceInfo;private static volatile boolean importing;
     private JSONObject selected()throws Exception {String id=settings.selected();if(id.isEmpty())throw new Exception("请先选择或创建一部作品。");return store.load(id);}
     private final BroadcastReceiver receiver=new BroadcastReceiver(){@Override public void onReceive(Context c,Intent i){
+        if(i.getBooleanExtra("referenceImported",false)&&"new".equals(page))try{referenceDraft=new JSONObject(Api.read(new FileInputStream(new File(getFilesDir(),"reference-draft.json")),24*1024*1024));if(referenceInfo!=null)referenceInfo.setText(referenceLabel());}catch(Exception ignored){}
         if(live!=null){try{JSONObject b=selected();live.setText(status(b));}catch(Exception ignored){}}
         if(!WritingService.running&&page.isEmpty()&&"工作台".equals(tab))show();
     }};
@@ -102,6 +104,13 @@ public final class MainActivity extends Activity {
     private String status(JSONObject b){return displayStatus(b)+"\n"+b.optString("step")+"\n完成 "+Book.completed(b)+" / "+b.optInt("count")+" 章 · "+Book.chars(b)+" 字\n已用 API 调用 "+b.optInt("calls")+" / "+b.optInt("budget")+" 次 · 已回报 Token "+b.optLong("tokens");}
     private void newBook(){
         page="new";frame("开始新作品","A NEW STORY / 01");
+        if(referenceDraft==null)try{File f=new File(getFilesDir(),"reference-draft.json");if(f.exists())referenceDraft=new JSONObject(Api.read(new FileInputStream(f),24*1024*1024));}catch(Exception e){label("未恢复上次参考书，请重新导入。");}
+        LinearLayout referenceCard=card();text(referenceCard,"从参考书获得创作灵感（可选）",19,INK,true);
+        referenceInfo=text(referenceCard,referenceLabel(),14,MUTED,false);
+        button(referenceCard,"导入 / 更换参考书（TXT / EPUB）",false,()->{if(!importing&&idle()){Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT).setType("*/*").addCategory(Intent.CATEGORY_OPENABLE);startActivityForResult(i,103);}});
+        button(referenceCard,"移除参考书",false,()->{if(importing){toast("请等待导入完成。");return;}referenceDraft=null;new File(getFilesDir(),"reference-draft.json").delete();referenceInfo.setText(referenceLabel());});
+        EditText referenceFocus=field(body,"希望借鉴哪些方面？","题材、故事氛围、叙述视角、情节推进节奏与对话习惯；人物和具体故事重新创作。","例如：保留轻松的修仙氛围，改成女主经营宗门。",true,false);
+        label("支持 UTF-8 / GB18030 TXT 和无加密 EPUB，最大16 MB、300万字。导入仅在本机读取；启动写作后会分段发送全文给你配置的模型分析，另计 API 费用。作品 JSON 备份会包含参考书原文与分析。新书借鉴题材、节奏等特点，重新设计人物、事件和设定。");
         EditText premise=field(body,"你想写一个怎样的故事？","","题材、主角、主要冲突、时代背景、想要的结局……越具体越好。",true,false);
         EditText style=field(body,"文风与避雷要求","自然、清楚的中文；用动作和对话呈现人物；减少空泛议论、机械排比和重复套话。","可以补充叙述视角、节奏、对话习惯、不要出现的设定。",true,false);
         EditText count=field(body,"总章节数（1—300）","20","20",false,true);
@@ -111,7 +120,10 @@ public final class MainActivity extends Activity {
         button(body,"创建作品",true,()->{try{
             if(value(premise).length()<10)throw new Exception("请至少写10个字，说明小说的主要要求。");
             int n=number(count,1,300),w=number(words,500,5000),budgetValue=number(budget,5,10000);
-            JSONObject b=Book.create(value(premise),value(style),n,w,budgetValue);store.save(b);settings.select(b.getString("id"));go("工作台");
+            if(importing)throw new Exception("参考书正在导入，请稍候。");
+            JSONObject b=Book.create(value(premise),value(style),n,w,budgetValue);
+            if(referenceDraft!=null){ReferenceBook.validate(referenceDraft);if(budgetValue<ReferenceBook.remaining(referenceDraft)+8)throw new Exception("当前参考书分析约需 "+ReferenceBook.remaining(referenceDraft)+" 次调用，请提高调用上限，并为正文生成保留足够次数。");b.put("reference",referenceDraft).put("referenceFocus",value(referenceFocus)).put("step","等待分析参考书");}
+            store.save(b);referenceDraft=null;new File(getFilesDir(),"reference-draft.json").delete();settings.select(b.getString("id"));go("工作台");
         }catch(Exception e){error(e);}});
         button(body,"返回作品",false,()->go("作品"));
     }
@@ -124,6 +136,7 @@ public final class MainActivity extends Activity {
         else if(!"已完结".equals(b.optString("status"))){
             button(c,"自动写到全书结束",true,()->start(false));button(c,"只执行下一步",false,()->start(true));
         }
+        JSONObject ref=b.optJSONObject("reference");if(ref!=null){LinearLayout rc=card();text(rc,"参考书 · "+ref.optString("name"),18,INK,true);text(rc,"已分析 "+ref.getJSONArray("notes").length()+" / "+ref.getJSONArray("chunks").length()+" 段 · "+(ref.optString("profile").isEmpty()?"待完成创作指南":"创作指南已保存"),14,MUTED,false);}
         button(body,"作品要求与设定",false,()->details());
         button(body,"调整本书调用上限",false,()->budget());
         button(body,"导出正文 / 备份作品",false,()->exports());
@@ -145,7 +158,7 @@ public final class MainActivity extends Activity {
             if(Build.VERSION.SDK_INT>=33&&checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)!=android.content.pm.PackageManager.PERMISSION_GRANTED)requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS},12);
             new AlertDialog.Builder(this).setTitle(single?"执行下一步":"开始自动写作")
              .setMessage((single?"执行一个生成或检查阶段后暂停。":"将自动生成设定、大纲和全部章节，逐章检查修订，完成结尾。")+
-                "\n\n本书最多调用 "+b.optInt("budget")+" 次，目前已调用 "+b.optInt("calls")+" 次。每次按你的 API 账号计费，次数上限不等于费用上限。首次写作建议先试写。\n\n锁屏后能否持续运行取决于系统后台限制；强制停止或重启后需手动继续。")
+                referenceConsent(b)+"\n\n本书最多调用 "+b.optInt("budget")+" 次，目前已调用 "+b.optInt("calls")+" 次。每次按你的 API 账号计费，次数上限不等于费用上限。首次写作建议先试写。\n\n锁屏后能否持续运行取决于系统后台限制；强制停止或重启后需手动继续。")
              .setNegativeButton("取消",null).setPositiveButton("开始",(d,w)->{Intent i=new Intent(this,WritingService.class).putExtra("id",b.optString("id")).putExtra("single",single);startForegroundService(i);toast("写作任务已启动。");new Handler().postDelayed(()->{if(!isFinishing()&&page.isEmpty())show();},500);}).show();
         }catch(Exception e){error(e);}
     }
@@ -157,6 +170,7 @@ public final class MainActivity extends Activity {
         JSONObject b=selected();page="details";frame("作品要求与设定","STORY BIBLE / CONTINUITY");
         text(body,"创作要求",20,INK,true);text(body,b.optString("premise"),16,INK,false).setTextIsSelectable(true);
         text(body,"文风约束",20,INK,true);text(body,b.optString("style"),16,INK,false).setTextIsSelectable(true);
+        JSONObject ref=b.optJSONObject("reference");if(ref!=null){text(body,"参考书："+ref.optString("name"),20,INK,true);text(body,"借鉴方向："+b.optString("referenceFocus"),15,INK,false);text(body,ref.optString("profile").isEmpty()?"参考书创作指南尚未完成。":ref.optString("profile"),15,INK,false).setTextIsSelectable(true);}
         text(body,"设定",20,INK,true);text(body,b.optString("bible").isEmpty()?"尚未生成":b.optString("bible"),15,INK,false).setTextIsSelectable(true);
         text(body,"全书分卷",20,INK,true);JSONArray arcs=b.getJSONArray("arcs");for(int i=0;i<arcs.length();i++){JSONObject a=arcs.getJSONObject(i);LinearLayout c=card();text(c,"第"+(i+1)+"卷  "+a.optString("title"),18,INK,true);text(c,a.optString("goal"),15,INK,false);}
         button(body,"返回工作台",false,()->go("工作台"));
@@ -201,13 +215,28 @@ public final class MainActivity extends Activity {
             new Thread(()->{try(InputStream in=new FileInputStream(path);OutputStream out=getContentResolver().openOutputStream(data.getData(),"wt")){if(out==null)throw new IOException("无法写入目标文件");byte[] buf=new byte[8192];int n;while((n=in.read(buf))!=-1)out.write(buf,0,n);runOnUiThread(()->toast("导出成功"));}
             catch(Exception e){runOnUiThread(()->error(e));}finally{new File(path).delete();}},"mozhou-export").start();
         }
+        if(request==103&&result==RESULT_OK&&data!=null){importReference(data.getData());}
         if(request==102&&result==RESULT_OK&&data!=null){if(!idle())return;Uri uri=data.getData();new Thread(()->{
             try{JSONObject b=new JSONObject(Api.read(getContentResolver().openInputStream(uri),30*1024*1024));validateBackup(b);b.put("id",UUID.randomUUID().toString()).put("status","已暂停");b.remove("error");Book.log(b,"从备份恢复为新作品");store.save(b);settings.select(b.getString("id"));runOnUiThread(()->{toast("备份已恢复，原作品不会被覆盖。");go("工作台");});}
             catch(Exception e){runOnUiThread(()->error(e));}},"mozhou-import").start();}
     }
+    private String referenceLabel(){return referenceDraft==null?"尚未选择参考书；可直接创建原创作品。":referenceDraft.optString("name")+" · "+referenceDraft.optInt("chars")+" 字\n全文分析约需 "+ReferenceBook.remaining(referenceDraft)+" 次 API 调用，另加新书写作与审校。";}
+    private String referenceConsent(JSONObject b){JSONObject r=b.optJSONObject("reference");return r==null?"":"\n\n参考书："+r.optString("name")+"。将分段发送参考书全文到设置中的 API 服务，剩余分析约 "+ReferenceBook.remaining(r)+" 次调用（失败重试另计）。本地导入不调用 API。";}
+    private void importReference(Uri uri){
+        if(importing||!idle())return;importing=true;toast("正在读取参考书…");
+        new Thread(()->{try{
+            String name="";try(android.database.Cursor c=getContentResolver().query(uri,new String[]{android.provider.OpenableColumns.DISPLAY_NAME},null,null,null)){if(c!=null&&c.moveToFirst())name=c.getString(0);}
+            if(name==null||name.isEmpty())throw new Exception("无法识别文件名，请选择 TXT 或 EPUB 文件。");
+            JSONObject r=ReferenceBook.load(name,getContentResolver().openInputStream(uri));
+            android.util.AtomicFile f=new android.util.AtomicFile(new File(getFilesDir(),"reference-draft.json"));FileOutputStream out=null;
+            try{out=f.startWrite();out.write(r.toString().getBytes("UTF-8"));f.finishWrite(out);}catch(Exception ex){if(out!=null)f.failWrite(out);throw ex;}
+            referenceDraft=r;sendBroadcast(new Intent(WritingService.CHANGE).setPackage(getPackageName()).putExtra("referenceImported",true));runOnUiThread(()->{if(!isFinishing()&&!isDestroyed()){if(referenceInfo!=null&&"new".equals(page))referenceInfo.setText(referenceLabel());toast("参考书已导入；创建作品并开始后才会调用 API。");}});
+        }catch(Exception e){runOnUiThread(()->{if(!isFinishing()&&!isDestroyed())error(e);});}finally{importing=false;}},"mozhou-reference-import").start();
+    }
     private void validateBackup(JSONObject b)throws Exception{
         if(b.optInt("schema")!=1||b.optInt("count")<1||b.optInt("count")>300||b.optInt("words")<500||b.optInt("words")>5000||b.optString("premise").isEmpty()||!(b.opt("chapters") instanceof JSONArray)||!(b.opt("arcs") instanceof JSONArray))throw new Exception("不是有效的墨舟作品备份。");
         if(b.optInt("budget")<5||b.optInt("budget")>10000||b.optInt("calls")<0||b.optInt("calls")>10000)throw new Exception("备份调用上限无效。");
+        if(b.has("reference")){ReferenceBook.validate(b.getJSONObject("reference"));if(b.optString("referenceFocus").length()>6000)throw new Exception("参考书借鉴方向过长。");}
         JSONArray cs=b.getJSONArray("chapters");if(cs.length()>b.optInt("count"))throw new Exception("备份章节数无效。");
         int arcs=b.getJSONArray("arcs").length();if(arcs!=0&&arcs!=(b.optInt("count")+9)/10)throw new Exception("分卷数据不完整。");
         if(cs.length()>0&&arcs==0)throw new Exception("备份缺少分卷数据。");
@@ -217,6 +246,7 @@ public final class MainActivity extends Activity {
         frame("把模型，接入书桌。","SETTINGS / API & UPDATES");
         page="config";EditText base=field(body,"API 地址",settings.base(),Settings.DEFAULT_BASE,false,false);
         EditText model=field(body,"模型 ID / 接入点 ID",settings.model(),"从火山方舟控制台复制，例如 ep-… 或模型 ID",false,false);
+        base.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_URI);model.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD);
         boolean has=false;try{has=!settings.key().isEmpty();}catch(Exception ex){label("已保存的 Key 无法解密，请重新填写。");}
         EditText key=field(body,"API Key（仅本机加密保存）","",has?"已保存；留空保留原 Key":"粘贴你的火山方舟 API Key",false,false);key.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_PASSWORD);key.setSaveEnabled(false);
         EditText max=field(body,"单次输出 Token 上限（受模型限制）",""+settings.maxTokens(),"8192",false,true);
@@ -226,17 +256,17 @@ public final class MainActivity extends Activity {
         Runnable save=()->{try{if(!idle())return;settings.save(value(base),value(model),value(key),value(update),number(max,1024,32768),thinking.isChecked());key.setText("");key.setHint("已保存；留空保留原 Key");toast("设置已保存");}catch(Exception e){error(e);}};
         button(body,"保存设置",true,save);
         button(body,"保存并测试连接（会调用一次 API）",false,()->{
-            try{if(!idle()||testing)return;settings.save(value(base),value(model),value(key),value(update),number(max,1024,32768),thinking.isChecked());key.setText("");if(settings.key().isEmpty())throw new Exception("请先填写 API Key。");testing=true;toast("正在测试连接…");
-                new Thread(()->{try{Api.Result r=new Api().call(settings,"你是连接测试助手，只回复 OK。","请回复 OK。",256);runOnUiThread(()->alert("连接成功","模型已返回文本。\n本次服务端回报用量："+r.tokens+" Token。"));}
-                    catch(Exception e){runOnUiThread(()->error(e));}finally{testing=false;}},"mozhou-api-test").start();
+            try{if(!idle()||testing)return;settings.save(value(base),value(model),value(key),value(update),number(max,1024,32768),thinking.isChecked());key.setText("");key.setHint("已保存；留空保留原 Key");if(settings.key().isEmpty())throw new Exception("请先填写 API Key。");testing=true;toast("正在测试连接…");
+                new Thread(()->{try{Api.Result r=new Api().call(settings,"你是连接测试助手，只回复 OK。","请回复 OK。",256);runOnUiThread(()->{if(!isFinishing()&&!isDestroyed())alert("连接成功","模型已返回文本。\n本次服务端回报用量："+r.tokens+" Token。");});}
+                    catch(Exception e){runOnUiThread(()->{if(!isFinishing()&&!isDestroyed())error(e);});}finally{testing=false;}},"mozhou-api-test").start();
             }catch(Exception e){error(e);}});
-        LinearLayout c=card();text(c,"墨舟写作 1.0.0",20,INK,true);text(c,"检查更新前请先保存上方更新地址。下载后会校验 SHA-256、包名、版本和签名，由系统确认安装。",14,MUTED,false);
+        LinearLayout c=card();text(c,"墨舟写作 1.1.0",20,INK,true);text(c,"检查更新前请先保存上方更新地址。下载后会校验 SHA-256、包名、版本和签名，由系统确认安装。",14,MUTED,false);
         button(c,"检查更新",false,()->new Updater(this).check());button(c,"安装已下载更新",false,()->new Updater(this).installDownloaded());
         button(c,"查看项目与版本",false,()->{try{startActivity(new Intent(Intent.ACTION_VIEW,Uri.parse("https://github.com/189412453/mozhou-writer")));}catch(Exception e){error(e);}});
     }
     private void guide(){
         frame("从想法，到完结。","GUIDE / MAKE IT YOUR STORY");
-        String[][] steps={{"01  接入你的模型","设置 → API 地址、Key、已开通的模型 ID → 保存并测试。费用由你的火山方舟账户承担，与 ChatGPT 订阅分开。"},
+        String[][] steps={{"导入参考书创作","新建作品 → 导入参考书（TXT / EPUB）→ 填写借鉴方向与新书要求 → 创建并开始。参考书会逐段分析并保存进度，再生成新书设定、大纲与正文。分析计入调用上限，开始前会展示费用说明。可在作品要求与设定中查看创作指南。"},{"01  接入你的模型","设置 → API 地址、Key、已开通的模型 ID → 保存并测试。费用由你的火山方舟账户承担，与 ChatGPT 订阅分开。"},
             {"02  写下具体要求","作品 → 开始新作品。描述主角想要什么、遇到什么阻碍、你喜欢的节奏、叙述视角和希望的结局。章节数与文风创建后固定。"},
             {"03  自动完成全书","自动模式依次完成设定、全书分卷、每卷章节规划、初稿、检查、修订、复核、故事记忆和最终结局。单步模式每执行一个阶段就暂停，方便你先看效果。"},
             {"04  发现问题会处理","检查关注人物称谓、时间线、物品去向、能力边界、重复剧情、套话与病句。复核不通过会再修订一次；仍有问题会暂停，避免反复消耗额度。你可以编辑最近一章或人工确认。"},
