@@ -6,9 +6,10 @@ jar=TOOL/'json-20240303.jar'
 if not jar.exists():urllib.request.urlretrieve('https://repo.maven.apache.org/maven2/org/json/json/20240303/json-20240303.jar',jar)
 out=ROOT/'build/tests';out.mkdir(parents=True,exist_ok=True)
 src=ROOT/'app/src/main/java/cn/mozhou/writer'
-subprocess.run(['java','-jar',str(ecj),'-8','-encoding','UTF-8','-warn:none','-cp',str(jar),'-d',str(out),str(src/'Book.java'),str(src/'Engine.java'),str(src/'ReferenceBook.java'),str(src/'Credentials.java'),str(src/'ApiErrors.java'),str(src/'ApiRequest.java'),str(src/'Api.java'),str(ROOT/'tests/TransportTest.java'),str(ROOT/'tests/EngineTest.java'),str(ROOT/'tests/FeatureTest.java'),str(ROOT/'tests/ReferenceBoundaryTest.java')],check=True)
+subprocess.run(['java','-jar',str(ecj),'-8','-encoding','UTF-8','-warn:none','-cp',str(jar),'-d',str(out),str(src/'Book.java'),str(src/'Engine.java'),str(src/'ReferenceBook.java'),str(src/'Credentials.java'),str(src/'ApiErrors.java'),str(src/'ApiRequest.java'),str(src/'Api.java'),str(src/'StreamReply.java'),str(src/'JsonOutput.java'),str(src/'LiveProgress.java'),str(src/'RootPowerScript.java'),str(ROOT/'tests/TransportTest.java'),str(ROOT/'tests/EngineTest.java'),str(ROOT/'tests/FeatureTest.java'),str(ROOT/'tests/ReferenceBoundaryTest.java'),str(ROOT/'tests/StreamingRuntimeTest.java')],check=True)
 subprocess.run(['java','-ea','-cp',os.pathsep.join([str(out),str(jar)]),'cn.mozhou.writer.EngineTest'],check=True)
 
 subprocess.run(['java','-ea','-cp',os.pathsep.join([str(out),str(jar)]),'cn.mozhou.writer.FeatureTest'],check=True)
 subprocess.run(['java','-ea','-cp',os.pathsep.join([str(out),str(jar)]),'cn.mozhou.writer.TransportTest'],check=True)
 subprocess.run(['java','-ea','-cp',os.pathsep.join([str(out),str(jar)]),'cn.mozhou.writer.ReferenceBoundaryTest'],check=True)
+subprocess.run(['java','-ea','-cp',os.pathsep.join([str(out),str(jar)]),'cn.mozhou.writer.StreamingRuntimeTest'],check=True)
