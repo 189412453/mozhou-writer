@@ -1,0 +1,54 @@
+package cn.mozhou.writer;
+import java.io.*;
+import java.net.*;
+import javax.net.ssl.*;
+import java.security.cert.Certificate;
+import org.json.*;
+public final class TransportTest {
+    static Connection last;static int status=200,assertions;
+    static void check(boolean result,String message){assertions++;if(!result)throw new AssertionError(message);}
+    static class Connection extends HttpsURLConnection {
+        final ByteArrayOutputStream body=new ByteArrayOutputStream();
+        Connection(URL url){super(url);}
+        public void connect(){}public void disconnect(){}public boolean usingProxy(){return false;}
+        public String getCipherSuite(){return "test";}public Certificate[] getLocalCertificates(){return null;}public Certificate[] getServerCertificates(){return null;}
+        public OutputStream getOutputStream(){return body;}
+        public int getResponseCode(){return status;}
+        public InputStream getInputStream()throws IOException{return new ByteArrayInputStream("{\"choices\":[{\"finish_reason\":\"stop\",\"message\":{\"content\":\"OK\"}}],\"usage\":{\"total_tokens\":4}}".getBytes("UTF-8"));}
+        public InputStream getErrorStream(){return new ByteArrayInputStream("{\"error\":{\"code\":\"AuthenticationError\",\"message\":\"rejected unit-test-only-key\"}}".getBytes(java.nio.charset.StandardCharsets.UTF_8));}
+        public String getHeaderField(String name){return "X-Request-Id".equals(name)?"test-request-id":null;}
+    }
+    public static void main(String[] args)throws Exception{
+        URL.setURLStreamHandlerFactory(protocol->!protocol.equals("https")?null:new URLStreamHandler(){protected URLConnection openConnection(URL url){last=new Connection(url);return last;}});
+        Api.Result result=new Api().call(new Settings("unit-test-only-key"),"connection test","reply OK",256);
+        check(result.text.equals("OK"),"success response");
+        check(last.getURL().toString().equals("https://ark.cn-beijing.volces.com/api/v3/chat/completions"),"exact endpoint");
+        check(last.getRequestMethod().equals("POST"),"POST method");
+        check(last.getRequestProperty("Authorization").equals("Bearer unit-test-only-key"),"complete credential with one Bearer prefix");
+        JSONObject payload=new JSONObject(last.body.toString("UTF-8"));
+        check(payload.getString("model").equals("ep-transport-test"),"EP sent as model");
+        check(!payload.toString().contains("unit-test-only-key"),"credential not mixed into payload");
+        check(!last.getInstanceFollowRedirects(),"credential-bearing redirects disabled");
+        new Api().call(new Settings(" Bearer \"unit-test-only-key\" "),"test","OK",256);
+        check(last.getRequestProperty("Authorization").equals("Bearer unit-test-only-key"),"pasted prefix and quotes normalized");
+        Settings changing=new Settings("first-unit-key-001");ApiRequest frozen=changing.request();changing.credential="second-unit-key-002";
+        new Api().call(frozen,"test","OK",256);check(last.getRequestProperty("Authorization").equals("Bearer first-unit-key-001"),"later settings edits do not replace request credential");
+        check(frozen.keyLabel().contains("-001")&&!frozen.description().contains("first-unit-key-001"),"actual request preview is masked");
+        ApiRequest probe=new ApiRequest("https://ark.cn-beijing.volces.com/api/v3/","ep-unit","ark-local-only-secret-0000",false);
+        String safe=ApiErrors.detail(new JSONObject().put("error",new JSONObject().put("message","Invalid API key ark-local-only-secret-0000; Bearer hidden-other-token "+"x")).toString(),probe);
+        check(!safe.contains("ark-local-only-secret-0000")&&!safe.contains("hidden-other-token")&&safe.contains("Invalid API key"),"detail masks exact key and authorization tokens");
+        check(Credentials.mask("tiny").equals("Key 已隐藏（4字符）"),"short keys never revealed");
+        try{new ApiRequest("https://ark.cn-beijing.volces.com/api/v3","agent-example","unit-test-only-key",false);throw new AssertionError("agent target must fail");}catch(Exception expected){check(expected.getMessage().contains("直接调用模型"),"agent target rejected before network");}
+        status=401;
+        try{new Api().call(new Settings("unit-test-only-key"),"test","OK",256);throw new AssertionError("must fail");}
+        catch(Api.Failure f){check(!f.retryable,"no retry on authentication failure");check(f.getMessage().contains("AuthenticationError"),"upstream error code retained");check(!f.getMessage().contains("unit-test-only-key")&&!f.detail.contains("unit-test-only-key"),"upstream echoed credential hidden");check(f.detail.contains("rejected"),"test detail retains useful service reason");}
+        System.out.println("PASS: "+assertions+" transport assertions against the actual Api.java; exact HTTPS endpoint, POST, Authorization header, payload and HTTP401 handling. No network request or real credential used.");
+    }
+}
+
+// Transport fixture: no Android storage or real credentials; production Settings is compiled in APK builds.
+final class Settings {
+    String credential;
+    Settings(String credential){this.credential=credential;}
+    public ApiRequest request()throws Exception{return new ApiRequest("https://ark.cn-beijing.volces.com/api/v3","ep-transport-test",credential,false);}
+}
