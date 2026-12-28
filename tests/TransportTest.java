@@ -63,6 +63,20 @@ public final class TransportTest {
         timeoutHeaders=true;
         try{new Api().call(request,"JSON","JSON",256,true,true,null);throw new AssertionError("header timeout must fail");}catch(Api.Failure f){check(f.retryable&&f.getMessage().contains("响应头超时")&&!f.getMessage().contains("连续3分钟"),"connect/header timeout distinguished from streaming idle");}
         timeoutHeaders=false;
+        contentType="text/event-stream";response="data: "+StreamLimitsTest.repeat("x",StreamReply.MAX_LINE_CHARS)+"\n\n";
+        Api.Mode mode=new Api.Mode();Api transport=new Api();
+        try{transport.call(request,"JSON","JSON",8192,mode.streaming,mode.structured,null);throw new AssertionError("oversized SSE line must fail");}
+        catch(Api.Failure f){check(f.streamOverflow&&f.retryable,"real Api exposes bounded SSE protocol overflow for fallback");check(mode.adapt(f),"writing mode accepts transport fallback signal");}
+        contentType="application/json";response="{\"choices\":[{\"finish_reason\":\"stop\",\"message\":{\"content\":\"{\\\"text\\\":\\\"完整新响应\\\"}\"}}],\"usage\":{\"total_tokens\":8}}";
+        actualStream[0]=true;result=transport.call(request,"JSON","JSON",8192,mode.streaming,mode.structured,new StreamReply.Observer(){public void update(int text,int thinking){}public void mode(boolean value){actualStream[0]=value;}});
+        payload=new JSONObject(last.body.toString("UTF-8"));
+        check(!payload.getBoolean("stream")&&payload.getJSONObject("response_format").getString("type").equals("json_object"),"compatibility request disables SSE while preserving structured JSON");
+        check(payload.getInt("max_tokens")==8192&&last.getRequestProperty("Authorization").equals("Bearer unit-test-only-key"),"fallback preserves output limit and authorization");
+        check(new JSONObject(result.text).getString("text").equals("完整新响应")&&result.tokens==8&&!actualStream[0],"fallback returns only a complete new response with honest mode and usage");
+        check(last.getReadTimeout()==600000,"compatibility fallback retains full-response timeout");
+        contentType="text/event-stream";response="data: "+StreamingRuntimeTest.chunk(StreamLimitsTest.repeat("x",65536),null,null)+"\n\n";response=StreamLimitsTest.repeat(response,17)+"data: [DONE]\n\n";
+        try{new Api().call(request,"JSON","JSON",8192,true,true,null);throw new AssertionError("actual excess text must fail");}
+        catch(Api.Failure f){check(!f.streamOverflow&&!f.retryable,"real output overflow is never mistaken for protocol overhead");}
         System.out.println("PASS: "+assertions+" transport assertions against the actual Api.java; exact HTTPS endpoint, POST, Authorization header, payload and HTTP401 handling. No network request or real credential used.");
     }
 }
