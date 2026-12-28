@@ -34,19 +34,39 @@ public final class ReferenceBook {
         if(value.length()<200)throw new Exception("参考书正文不足200字，或文件中没有可读取的文字。");
         if(value.length()>MAX_CHARS)throw new Exception("正文超过300万字，请拆分后导入。");
         if(value.indexOf('\u0000')>=0)throw new Exception("文件不是可读取的文本，请转换为 UTF-8 TXT 后导入。");
+        JSONObject result=new JSONObject().put("name",name).put("chars",value.length()).put("chunks",split(value)).put("notes",new JSONArray()).put("profile","");
+        validate(result);return result;
+    }
+    private static JSONArray split(String value){
         JSONArray chunks=new JSONArray();int start=0;
         while(start<value.length()){
             int end=Math.min(start+CHUNK,value.length());
             if(end<value.length()){
-                int newline=value.lastIndexOf('\n',end);if(newline>start+CHUNK*3/4)end=newline+1;
+                // end is exclusive: including a newline at end would exceed CHUNK by one.
+                int newline=value.lastIndexOf('\n',end-1);if(newline>start+CHUNK*3/4)end=newline+1;
                 if(end<value.length()&&Character.isHighSurrogate(value.charAt(end-1))&&Character.isLowSurrogate(value.charAt(end)))end--;
             }
             chunks.put(value.substring(start,end));start=end;
         }
-        return new JSONObject().put("name",name).put("chars",value.length()).put("chunks",chunks).put("notes",new JSONArray()).put("profile","");
+        return chunks;
+    }
+    /** Upgrade only the known off-by-one shape, before any analysis has started. */
+    private static void repairPendingBoundary(JSONObject r)throws Exception {
+        JSONArray chunks=r.getJSONArray("chunks"),notes=r.getJSONArray("notes");
+        if(notes.length()!=0||!r.optString("profile").isEmpty()||!r.optString("overview").isEmpty()||chunks.length()==0||chunks.length()>400)return;
+        boolean legacy=false;int total=0;
+        for(int i=0;i<chunks.length();i++){
+            Object value=chunks.get(i);if(!(value instanceof String)||((String)value).isEmpty())return;
+            String text=(String)value;total+=text.length();if(total>MAX_CHARS)return;
+            if(text.length()>CHUNK){if(text.length()!=CHUNK+1||text.charAt(CHUNK)!='\n')return;legacy=true;}
+        }
+        if(!legacy||total<200)return;
+        StringBuilder text=new StringBuilder(total);for(int i=0;i<chunks.length();i++)text.append(chunks.getString(i));
+        r.put("chunks",split(text.toString())).put("chars",total);
     }
     public static int remaining(JSONObject r){return r==null?0:Math.max(0,r.optJSONArray("chunks").length()-r.optJSONArray("notes").length())+(r.optString("profile").isEmpty()?1:0);}
     public static void validate(JSONObject r)throws Exception {
+        repairPendingBoundary(r);
         JSONArray chunks=r.getJSONArray("chunks"),notes=r.getJSONArray("notes");
         if(chunks.length()==0||chunks.length()>400||notes.length()>chunks.length())throw new Exception("参考书分析进度无效。");
         int total=0;for(int i=0;i<chunks.length();i++){Object o=chunks.get(i);if(!(o instanceof String)||((String)o).isEmpty()||((String)o).length()>CHUNK)throw new Exception("参考书正文分段无效。");total+=((String)o).length();}
