@@ -152,6 +152,7 @@ public final class MainActivity extends Activity {
         LinearLayout c=card();live=text(c,status(b),16,INK,true);
         ProgressBar progress=new ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal);progress.setMax(b.optInt("count"));progress.setProgress(Book.completed(b));progress.setProgressTintList(ColorStateList.valueOf(GREEN));c.addView(progress,new LinearLayout.LayoutParams(-1,dp(12)));
         if(b.has("error"))text(c,b.optString("error"),14,0xFF9A4A33,false);
+        if(ChapterMemory.excerpts(b)>0)text(c,ChapterMemory.note(b),14,0xFF9A4A33,false);
         if(Book.warnings(b)>0)text(c,Book.warnings(b)+" 章已自动完成并保留检查提醒，可在章节记录中查看，不影响继续写作。",14,0xFF9A4A33,false);
         if(WritingService.running){button(c,"暂停写作",true,()->{startService(new Intent(this,WritingService.class).setAction("pause"));toast("正在暂停，已完成阶段会保留。");});}
         else if(!"已完结".equals(b.optString("status"))){
@@ -211,6 +212,7 @@ public final class MainActivity extends Activity {
         JSONObject b=selected();JSONObject c=b.getJSONArray("chapters").getJSONObject(index);page="chapter";frame("第"+(index+1)+"章 "+c.optString("title"),"READ / REVIEW / REVISE");
         label(c.optString("beats"));TextView t=text(body,c.optString("text").isEmpty()?"本章尚未生成正文。":c.optString("text"),18,INK,false);t.setLineSpacing(dp(9),1.15f);t.setTextIsSelectable(true);
         if(c.has("qualityWarning"))label(c.optString("qualityWarning"));
+        if(c.has("summaryWarning"))label(c.optString("summaryWarning"));
         button(body,"查看本章检查与记忆",false,()->alert("检查记录",chapterChecks(c)));
         int last=-1;JSONArray all=b.getJSONArray("chapters");for(int i=0;i<all.length();i++)if(!all.getJSONObject(i).optString("text").isEmpty())last=i;
         if(last==index)button(body,"编辑本章",false,()->{if(idle())editChapter(index);});
@@ -225,6 +227,7 @@ public final class MainActivity extends Activity {
             if(recovery.has("selectedRound"))s.append("保留候选：").append(recovery.optInt("selectedRound")==0?"二次修订稿":"自动追加第"+recovery.optInt("selectedRound")+"轮稿件").append("\n\n");
         }
         if(c.has("qualityWarning"))s.append(c.optString("qualityWarning")).append("\n\n");
+        if(c.has("summaryWarning"))s.append(c.optString("summaryWarning")).append("\n\n");
         return s.append("人物与故事记忆：\n").append(c.optString("summary","尚未生成")).toString();
     }catch(Exception e){return "检查记录读取失败，请备份作品后重试。";}}
     private void editChapter(int index){chapterIndex=index;try{
@@ -238,7 +241,7 @@ public final class MainActivity extends Activity {
     }catch(Exception ex){error(ex);}}
     private void saveChapter(JSONObject b,JSONObject c,EditText e,boolean approved){try{
         if(!idle())return;if(value(e).length()<200)throw new Exception("正文至少200字。");
-        c.put("text",value(e)).put("done",false);c.remove("summary");c.remove("review");c.remove("verified");c.remove("recheck");c.remove("repaired");c.remove("revised");
+        c.put("text",value(e)).put("done",false);c.remove("summary");c.remove("summarySource");c.remove("summaryWarning");c.remove("summaryFormatNormalized");c.remove("review");c.remove("verified");c.remove("recheck");c.remove("repaired");c.remove("revised");
         c.remove("autoRecovery");c.remove("finalReview");c.remove("qualityStatus");c.remove("qualityWarning");
         b.remove("textRecovery");
         if(approved)c.put("review",new JSONObject().put("issues",new JSONArray()).put("human",true)).put("revised",true).put("verified",new JSONObject().put("ok",true).put("issues",new JSONArray()).put("human",true));
