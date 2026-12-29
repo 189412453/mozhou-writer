@@ -29,7 +29,7 @@ def tools():
     for name in ['aapt2','zipalign']:(TOOL/'android-15'/name).chmod(0o755)
     return TOOL/'android-15',TOOL/'android-35/android.jar',TOOL/'ecj.jar'
 def main():
-    parser=argparse.ArgumentParser();parser.add_argument('--version-code',type=int,default=12);parser.add_argument('--version-name',default='1.3.2');a=parser.parse_args()
+    parser=argparse.ArgumentParser();parser.add_argument('--version-code',type=int,default=13);parser.add_argument('--version-name',default='1.3.3');a=parser.parse_args()
     bt,android,ecj=tools()
     if BUILD.exists():shutil.rmtree(BUILD)
     for p in ['gen','classes','dex','out']:(BUILD/p).mkdir(parents=True)
@@ -60,7 +60,7 @@ def main():
     if f"versionCode='{a.version_code}'" not in badging or f"versionName='{a.version_name}'" not in badging:
         raise SystemExit('APK manifest version does not match the release; refusing to write update metadata.')
     sha=hashlib.sha256(apk.read_bytes()).hexdigest()
-    manifest={'packageName':'cn.mozhou.writer','versionCode':a.version_code,'versionName':a.version_name,'apkUrl':f'https://github.com/189412453/mozhou-writer/releases/download/v{a.version_name}/{apk.name}','sha256':sha,'changelog':'修复分段缩短后仍沿用旧字数下限的卡点；保存分段目标并按剩余字数调整段数，兼容旧断点；明确区分JSON解析与正文长度错误。'}
+    manifest={'packageName':'cn.mozhou.writer','versionCode':a.version_code,'versionName':a.version_name,'apkUrl':f'https://github.com/189412453/mozhou-writer/releases/download/v{a.version_name}/{apk.name}','sha256':sha,'changelog':'兼容审校问题的对象、文字和混合列表，清理空白占位并保留原句、依据与修复建议；四类审校阶段共用处理，旧作品可继续当前复核。'}
     (BUILD/'out/update.json').write_text(json.dumps(manifest,ensure_ascii=False,indent=2)+'\n',encoding='utf-8')
     (BUILD/'out/SHA256SUMS').write_text(sha+'  '+apk.name+'\n')
     print('Built',apk,flush=True)
