@@ -20,12 +20,12 @@ public final class FeatureTest {
         int analyses,profiles;boolean badAnalysis;
         Model(JSONObject book){super(book);}
         @Override public String request(String system,String user,int max)throws Exception {
-            if(user.contains("分析参考书片段，仅提取")){
+            if(user.contains("独立分析参考书片段")){
                 calls++;tasks.add(user);analyses++;
                 if(badAnalysis)return "{\"notes\":\"缺少累计特征\"}";
-                return "{\"notes\":\"短场景交替，以人物对话推进冲突。\",\"overview\":\"轻松的氛围，第三人称，悬念逐步揭开。\"}";
+                return "{\"notes\":\"短场景交替，以人物对话推进冲突。\",\"uncertainty\":\"当前片段不能代表全书\",\"facts\":[],\"events\":[],\"characters\":[]}";
             }
-            if(user.contains("制定新书创作指南")){calls++;tasks.add(user);profiles++;return "{\"profile\":\"保持轻松氛围与对话推进节奏，创造全新人物、事件和世界规则。\"}";}
+            if(user.contains("整理可迁移叙述技巧")){calls++;tasks.add(user);profiles++;return "{\"coverage\":[],\"techniques\":\"保持轻松氛围与对话推进节奏。\",\"directions\":\"创造全新事件。\"}";}
             return super.request(system,user,max);
         }
     }

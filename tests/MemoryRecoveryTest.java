@@ -13,7 +13,7 @@ public final class MemoryRecoveryTest {
         String prose="本章事实MARK120：她抵达书店，把钥匙交给姐姐。\n"+EngineTest.paragraph()+"\n她和姐姐在书店门口告别，约好次日见面。";
         cs.put(new JSONObject().put("number",120).put("title","告别").put("beats","书店告别").put("draft",prose).put("text",prose).put("review",new JSONObject().put("issues",new JSONArray())).put("revised",true).put("verified",new JSONObject().put("ok",true).put("issues",new JSONArray())));
         cs.put(new JSONObject().put("number",121).put("title","重逢").put("beats","次日见面"));
-        JSONObject r=ReferenceBook.load("test-reference.txt",new ByteArrayInputStream(EngineTest.paragraph().getBytes("UTF-8")));for(int i=0;i<r.getJSONArray("chunks").length();i++)r.getJSONArray("notes").put("已分析");r.put("profile","REFERENCE_PROFILE_SENTINEL");b.put("reference",r);return b;
+        JSONObject r=ReferenceBook.load("test-reference.txt",new ByteArrayInputStream(EngineTest.paragraph().getBytes("UTF-8")));for(int i=0;i<r.getJSONArray("chunks").length();i++)r.getJSONArray("notes").put("已分析");r.remove("analysisVersion");r.put("profile","REFERENCE_PROFILE_SENTINEL");b.put("reference",r);return b;
     }
     static String prior(JSONObject b)throws Exception{JSONArray a=new JSONArray();for(int i=0;i<119;i++)a.put(b.getJSONArray("chapters").get(i));return a.toString();}
     static class Model extends EngineTest.Fake {

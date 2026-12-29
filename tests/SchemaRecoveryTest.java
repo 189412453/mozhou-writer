@@ -17,7 +17,7 @@ public final class SchemaRecoveryTest {
         b.getJSONArray("arcs").put(new JSONObject().put("title","第二卷").put("goal","继续追查并完成结局"));
         JSONObject ref=ReferenceBook.load("original-test.txt",new ByteArrayInputStream(EngineTest.paragraph().getBytes("UTF-8")));
         for(int i=0;i<ref.getJSONArray("chunks").length();i++)ref.getJSONArray("notes").put("抽象特征已分析");
-        ref.put("profile","以具体行动推进原创故事").put("overview","原创测试书的节奏特点");
+        ref.remove("analysisVersion");ref.put("profile","以具体行动推进原创故事").put("overview","原创测试书的节奏特点");
         b.put("reference",ref).put("referenceFocus","叙述节奏");return b;
     }
     static JSONArray plan(int start,int end)throws Exception{

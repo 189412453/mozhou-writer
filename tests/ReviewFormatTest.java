@@ -13,7 +13,7 @@ public final class ReviewFormatTest {
         if(!stage.equals("initial"))c.put("review",new JSONObject().put("issues",new JSONArray())).put("revised",true);
         if(stage.equals("recheck")||stage.equals("recovery"))c.put("verified",new JSONObject().put("ok",false).put("issues",new JSONArray().put("人物位置前后不符"))).put("repaired",true);
         if(stage.equals("recovery"))c.put("recheck",new JSONObject().put("ok",false).put("issues",new JSONArray().put("仍需修复位置")));
-        JSONObject ref=ReferenceBook.load("test-original.txt",new ByteArrayInputStream(EngineTest.paragraph().getBytes("UTF-8")));for(int i=0;i<ref.getJSONArray("chunks").length();i++)ref.getJSONArray("notes").put("已分析");ref.put("profile","原创叙事节奏");b.put("reference",ref);
+        JSONObject ref=ReferenceBook.load("test-original.txt",new ByteArrayInputStream(EngineTest.paragraph().getBytes("UTF-8")));for(int i=0;i<ref.getJSONArray("chunks").length();i++)ref.getJSONArray("notes").put("已分析");ref.remove("analysisVersion");ref.put("profile","原创叙事节奏");b.put("reference",ref);
         return b;
     }
     static String oldChapters(JSONObject b)throws Exception{JSONArray a=new JSONArray();for(int i=0;i<86;i++)a.put(b.getJSONArray("chapters").get(i));return a.toString();}
