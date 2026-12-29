@@ -29,7 +29,7 @@ def tools():
     for name in ['aapt2','zipalign']:(TOOL/'android-15'/name).chmod(0o755)
     return TOOL/'android-15',TOOL/'android-35/android.jar',TOOL/'ecj.jar'
 def main():
-    parser=argparse.ArgumentParser();parser.add_argument('--version-code',type=int,default=15);parser.add_argument('--version-name',default='1.3.5');a=parser.parse_args()
+    parser=argparse.ArgumentParser();parser.add_argument('--version-code',type=int,default=16);parser.add_argument('--version-name',default='1.4.0');a=parser.parse_args()
     bt,android,ecj=tools()
     if BUILD.exists():shutil.rmtree(BUILD)
     for p in ['gen','classes','dex','out']:(BUILD/p).mkdir(parents=True)
@@ -60,7 +60,7 @@ def main():
     if f"versionCode='{a.version_code}'" not in badging or f"versionName='{a.version_name}'" not in badging:
         raise SystemExit('APK manifest version does not match the release; refusing to write update metadata.')
     sha=hashlib.sha256(apk.read_bytes()).hexdigest()
-    manifest={'packageName':'cn.mozhou.writer','versionCode':a.version_code,'versionName':a.version_name,'apkUrl':f'https://github.com/189412453/mozhou-writer/releases/download/v{a.version_name}/{apk.name}','sha256':sha,'changelog':'审校截断或格式持续失败时，保存断点并精简重试一次；仍未完成则明确保留说明继续，不误标通过、不编造问题；完结检查同样支持恢复。'}
+    manifest={'packageName':'cn.mozhou.writer','versionCode':a.version_code,'versionName':a.version_name,'apkUrl':f'https://github.com/189412453/mozhou-writer/releases/download/v{a.version_name}/{apk.name}','sha256':sha,'changelog':'新增完结后两遍全书正文复审、证据定位的小范围自动修订和独立验证，保留原稿可恢复；新增EPUB导出，可选本机图片自动排版作品名称为封面。'}
     (BUILD/'out/update.json').write_text(json.dumps(manifest,ensure_ascii=False,indent=2)+'\n',encoding='utf-8')
     (BUILD/'out/SHA256SUMS').write_text(sha+'  '+apk.name+'\n')
     print('Built',apk,flush=True)
