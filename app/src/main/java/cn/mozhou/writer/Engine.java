@@ -128,21 +128,52 @@ public final class Engine {
         byte[] hash=java.security.MessageDigest.getInstance("SHA-256").digest(task.getBytes("UTF-8"));StringBuilder out=new StringBuilder();for(byte v:hash)out.append(String.format(java.util.Locale.ROOT,"%02x",v&255));return out.toString();
     }
     private static void issues(JSONObject a)throws Exception{
-        if(!(a.opt("issues") instanceof JSONArray))throw new InvalidResponse("检查结果缺少 issues 数组");
-        for(int i=0;i<a.getJSONArray("issues").length();i++)requiredIssue(a.getJSONArray("issues").get(i));
+        Object raw=a.opt("issues");
+        if(raw==null||raw==JSONObject.NULL)throw new InvalidResponse("检查结果缺少有效 issues，须返回问题列表或明确的空数组");
+        JSONArray clean=new JSONArray();appendIssues(raw,clean,0);
+        if(clean.toString().length()>60000)throw new InvalidResponse("检查问题内容过长，请精简并保留证据与修复要求");
+        a.put("issues",clean);
+        if(!raw.toString().equals(clean.toString()))a.put("issueFormatNormalized",true);
+    }
+    private static void appendIssues(Object value,JSONArray clean,int depth)throws Exception{
+        if(depth>4)throw new InvalidResponse("检查问题嵌套过深，请返回简洁问题列表");
+        if(value==null||value==JSONObject.NULL)return; // Null array padding is not an issue.
+        if(value instanceof JSONArray){
+            JSONArray array=(JSONArray)value;if(array.length()>100)throw new InvalidResponse("检查问题列表过长，最多100项");
+            for(int i=0;i<array.length();i++)appendIssues(array.get(i),clean,depth+1);return;
+        }
+        String text;
+        if(value instanceof String){text=((String)value).trim();if(text.isEmpty())return;}
+        else if(value instanceof JSONObject){
+            JSONObject object=(JSONObject)value;
+            if(object.length()==0||!issueDetail(object,0))throw new InvalidResponse("检查问题对象缺少具体文字说明，须提供原句、问题依据或修改建议");
+            text=object.toString(); // Preserve every named field instead of dropping evidence or fixes.
+        }else throw new InvalidResponse("检查问题须为文字或包含具体说明的对象，不能仅返回数字或布尔值");
+        if(text.length()>16000||clean.length()>=100)throw new InvalidResponse("检查问题内容过长，请精简并保留证据与修复要求");
+        clean.put(text);
+    }
+    private static boolean issueDetail(Object value,int depth)throws Exception{
+        if(depth>4)throw new InvalidResponse("检查问题对象嵌套过深");
+        if(value instanceof String)return !((String)value).trim().isEmpty();
+        boolean detail=false;
+        if(value instanceof JSONObject){
+            JSONObject o=(JSONObject)value;if(o.length()>50)throw new InvalidResponse("检查问题对象字段过多");
+            java.util.Iterator<String> keys=o.keys();while(keys.hasNext())if(issueDetail(o.get(keys.next()),depth+1))detail=true;
+        }else if(value instanceof JSONArray){
+            JSONArray a=(JSONArray)value;if(a.length()>100)throw new InvalidResponse("检查问题对象列表过长");
+            for(int i=0;i<a.length();i++)if(issueDetail(a.get(i),depth+1))detail=true;
+        }
+        return detail;
     }
     private JSONObject audit(String task)throws Exception{
         JSONObject a=ask(task+"\n只将有正文证据的实质矛盾、残缺句或缺少必要因果的剧情跳跃列为问题；逐项引用当前稿原句、对照设定或前文事实并给出可执行修复。"+
             "不得臆测未提供的前文，不把正常留白、文风偏好、可选润色或未到回收时机的伏笔判为不通过；已经修复的问题不要沿用旧结论。"+
             "返回 {\"ok\":true或false,\"issues\":[\"原句、依据及修复要求\"],\"suggestions\":[\"不阻断写作的可选建议\"]}。有上述实质问题时ok必须false，否则ok为true且issues为空。",output->{
-                issues(output);if(!(output.opt("ok") instanceof Boolean))throw new InvalidResponse("检查结果缺少布尔字段 ok");
+                issues(output);Object ok=output.opt("ok");if(ok instanceof String&&(((String)ok).trim().equals("true")||((String)ok).trim().equals("false")))output.put("ok",Boolean.parseBoolean(((String)ok).trim()));if(!(output.opt("ok") instanceof Boolean))throw new InvalidResponse("检查结果缺少布尔字段 ok");
                 if(output.getBoolean("ok")&&output.getJSONArray("issues").length()>0)output.put("ok",false);
                 if(!output.getBoolean("ok")&&output.getJSONArray("issues").length()==0)throw new InvalidResponse("复核未提供具体问题；无实质问题须返回 ok:true 和空 issues");
             });
         return a;
-    }
-    private static void requiredIssue(Object value)throws Exception{
-        if(!(value instanceof String)||((String)value).trim().isEmpty())throw new InvalidResponse("检查问题必须是非空字符串");
     }
     private static boolean structuredPlot(Object value,int depth)throws Exception{
         if(depth>4)return false;
