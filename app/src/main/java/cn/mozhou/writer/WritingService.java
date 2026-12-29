@@ -32,7 +32,7 @@ public final class WritingService extends Service implements Engine.Host {
     }};
     @Override public void onCreate(){
         super.onCreate();store=new Store(this);settings=new Settings(this);runtime=getSharedPreferences("runtime",0);
-        progress=new LiveProgress(runtime.getString("lastId",""),runtime.getString("title",""),runtime.getString("status","待命"),runtime.getString("step","等待开始写作"),runtime.getInt("completed",0),runtime.getInt("total",0),runtime.getInt("calls",0),runtime.getInt("budget",0),runtime.getLong("tokens",0));
+        progress=new LiveProgress(runtime.getString("lastId",""),runtime.getString("title",""),runtime.getString("status","待命"),runtime.getString("step","等待开始写作"),runtime.getInt("completed",0),runtime.getInt("total",0),runtime.getInt("calls",0),runtime.getInt("budget",0),runtime.getLong("tokens",0),runtime.getBoolean("reviewing",false));
         getSystemService(NotificationManager.class).createNotificationChannel(new NotificationChannel("writing","实时写作进度",NotificationManager.IMPORTANCE_LOW));
         main.post(tick);
     }
@@ -44,7 +44,7 @@ public final class WritingService extends Service implements Engine.Host {
         liveText=p.summary(phase,elapsed,received,thinking,requestActive,rootStatus);
         PendingIntent open=PendingIntent.getActivity(this,0,new Intent(this,MainActivity.class),PendingIntent.FLAG_IMMUTABLE|PendingIntent.FLAG_UPDATE_CURRENT);
         String title=p.title.isEmpty()?"墨舟写作":p.title.substring(0,Math.min(50,p.title.length()));
-        Notification.Builder n=new Notification.Builder(this,"writing").setSmallIcon(cn.mozhou.writer.R.drawable.ic_book).setContentTitle(title+" · "+(running?"正在创作":p.status))
+        Notification.Builder n=new Notification.Builder(this,"writing").setSmallIcon(cn.mozhou.writer.R.drawable.ic_book).setContentTitle(title+" · "+(running?(p.reviewing?"全书复审":"正在创作"):p.status))
             .setContentText(p.step+(requestActive?" · "+elapsed+"秒 · 收到"+received+"字符":""))
             .setStyle(new Notification.BigTextStyle().bigText(liveText)).setContentIntent(open).setOngoing(true).setOnlyAlertOnce(true).setCategory(Notification.CATEGORY_PROGRESS)
             .setProgress(Math.max(1,p.total),p.completed,false).setUsesChronometer(running);
@@ -91,7 +91,7 @@ public final class WritingService extends Service implements Engine.Host {
         thread=new Thread(()->{
             try{
                 book=store.load(id);book.remove("error");book.put("status","运行中");Book.log(book,restore?"系统恢复服务，从已保存阶段继续":single?"用户启动单步执行":"用户启动自动写作");checkpoint(book);
-                new Engine(this,book,settings.maxTokens(),single).run();
+                if(FullBookReview.active(book))new FullBookReview(this,book,settings.maxTokens(),single).run();else new Engine(this,book,settings.maxTokens(),single).run();
                 if(!"已完结".equals(book.optString("status")))book.put("status","已暂停");
             }catch(InterruptedException e){try{if(book!=null){book.put("status","已暂停");Book.log(book,e.getMessage()!=null&&e.getMessage().startsWith("本段已保存")?e.getMessage():pauseReason+"；已完成阶段已保存，未完成请求可能已计费。");}}catch(Exception ignored){}}
             catch(Exception e){try{if(book!=null){book.put("status","需处理").put("error",safe(e));Book.log(book,"暂停："+safe(e));}}catch(Exception ignored){}}
@@ -134,8 +134,8 @@ public final class WritingService extends Service implements Engine.Host {
     }
     @Override public void checkpoint(JSONObject b)throws Exception{
         store.save(b);
-        LiveProgress p=new LiveProgress(b.optString("id"),b.optString("title"),b.optString("status"),b.optString("step"),Book.completed(b),b.optInt("count"),b.optInt("calls"),b.optInt("budget"),b.optLong("tokens"));progress=p;
-        runtime.edit().putString("title",p.title).putString("status",p.status).putString("step",p.step).putInt("completed",p.completed).putInt("total",p.total).putInt("calls",p.calls).putInt("budget",p.budget).putLong("tokens",p.tokens).apply();
+        boolean review=FullBookReview.active(b);LiveProgress p=new LiveProgress(b.optString("id"),b.optString("title"),b.optString("status"),b.optString("step"),review?FullBookReview.workDone(b):Book.completed(b),review?b.optInt("count")*2:b.optInt("count"),b.optInt("calls"),b.optInt("budget"),b.optLong("tokens"),review);progress=p;
+        runtime.edit().putString("title",p.title).putString("status",p.status).putString("step",p.step).putInt("completed",p.completed).putInt("total",p.total).putInt("calls",p.calls).putInt("budget",p.budget).putLong("tokens",p.tokens).putBoolean("reviewing",p.reviewing).apply();
         main.post(()->{updateNotification();notifyChange(false);});
     }
     private void notifyChange(boolean refresh){sendBroadcast(new Intent(CHANGE).setPackage(getPackageName()).putExtra("refresh",refresh));}

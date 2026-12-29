@@ -33,7 +33,7 @@ public final class MainActivity extends Activity {
     private final Runnable feeTick=new Runnable(){public void run(){if(foreground&&"fees".equals(page)){refreshBalance(false);feeHandler.postDelayed(this,60000);}}};
     private int chapterIndex=-1,chapterPage;private String catalogBook="";
     private boolean received;private volatile boolean testing;
-    private String pendingExport;
+    private String pendingExport;private String epubBookId;
     private volatile JSONObject referenceDraft;private TextView referenceInfo;private static volatile boolean importing;
     private JSONObject selected()throws Exception {String id=settings.selected();if(id.isEmpty())throw new Exception("请先选择或创建一部作品。");return store.load(id);}
     private final BroadcastReceiver receiver=new BroadcastReceiver(){@Override public void onReceive(Context c,Intent i){
@@ -45,13 +45,13 @@ public final class MainActivity extends Activity {
     }};
     @Override public void onCreate(Bundle state){
         super.onCreate(state);store=new Store(this);settings=new Settings(this);billing=new BillingStore(this);
-        if(state!=null){tab=state.getString("tab","作品");pendingExport=state.getString("pendingExport");chapterPage=state.getInt("chapterPage",0);catalogBook=state.getString("catalogBook","");}
+        if(state!=null){tab=state.getString("tab","作品");pendingExport=state.getString("pendingExport");epubBookId=state.getString("epubBookId");chapterPage=state.getInt("chapterPage",0);catalogBook=state.getString("catalogBook","");}
         getWindow().setStatusBarColor(BG);getWindow().setNavigationBarColor(BG);
         IntentFilter f=new IntentFilter(WritingService.CHANGE);if(Build.VERSION.SDK_INT>=33)registerReceiver(receiver,f,Context.RECEIVER_NOT_EXPORTED);else registerReceiver(receiver,f);received=true;
         String restore=state==null?"":state.getString("page","");chapterIndex=state==null?-1:state.getInt("chapterIndex",-1);
         if("new".equals(restore))newBook();else if("edit".equals(restore)&&chapterIndex>=0)editChapter(chapterIndex);else if("chapter".equals(restore)&&chapterIndex>=0)chapter(chapterIndex);else if("details".equals(restore))details();else show();String warning=getSharedPreferences("health",0).getString("error","");if(!warning.isEmpty())alert("存储提醒",warning);startMonitor(true);
     }
-    @Override protected void onSaveInstanceState(Bundle b){super.onSaveInstanceState(b);b.putString("tab",tab);b.putString("page",page);b.putInt("chapterIndex",chapterIndex);b.putInt("chapterPage",chapterPage);b.putString("catalogBook",catalogBook);if(pendingExport!=null)b.putString("pendingExport",pendingExport);}
+    @Override protected void onSaveInstanceState(Bundle b){super.onSaveInstanceState(b);b.putString("tab",tab);b.putString("page",page);b.putInt("chapterIndex",chapterIndex);b.putInt("chapterPage",chapterPage);b.putString("catalogBook",catalogBook);if(pendingExport!=null)b.putString("pendingExport",pendingExport);if(epubBookId!=null)b.putString("epubBookId",epubBookId);}
     @Override public void onDestroy(){stopFees();if(received)unregisterReceiver(receiver);super.onDestroy();}
     private int dp(float n){return (int)(getResources().getDisplayMetrics().density*n+.5f);}
     private GradientDrawable bg(int color,int radius,boolean border){GradientDrawable d=new GradientDrawable();d.setColor(color);d.setCornerRadius(dp(radius));if(border)d.setStroke(dp(1),0xFFCED8C7);return d;}
@@ -150,7 +150,7 @@ public final class MainActivity extends Activity {
     private void workspace()throws Exception{
         JSONObject b=selected();frame(b.optString("title"),"STORY IN PROGRESS / WORKSPACE");
         LinearLayout c=card();live=text(c,status(b),16,INK,true);
-        ProgressBar progress=new ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal);progress.setMax(b.optInt("count"));progress.setProgress(Book.completed(b));progress.setProgressTintList(ColorStateList.valueOf(GREEN));c.addView(progress,new LinearLayout.LayoutParams(-1,dp(12)));
+        ProgressBar progress=new ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal);progress.setMax(FullBookReview.active(b)?b.optInt("count")*2:b.optInt("count"));progress.setProgress(FullBookReview.active(b)?FullBookReview.workDone(b):Book.completed(b));progress.setProgressTintList(ColorStateList.valueOf(GREEN));c.addView(progress,new LinearLayout.LayoutParams(-1,dp(12)));
         if(b.has("error"))text(c,b.optString("error"),14,0xFF9A4A33,false);
         if(b.has("auditWarning"))text(c,b.optString("auditWarning"),14,0xFF9A4A33,false);
         if(Book.reviewLimitations(b)>0)text(c,Book.reviewNote(b),14,0xFF9A4A33,false);
@@ -158,7 +158,15 @@ public final class MainActivity extends Activity {
         if(Book.warnings(b)>0)text(c,Book.warnings(b)+" 章已自动完成并保留检查提醒，可在章节记录中查看，不影响继续写作。",14,0xFF9A4A33,false);
         if(WritingService.running){button(c,"暂停写作",true,()->{startService(new Intent(this,WritingService.class).setAction("pause"));toast("正在暂停，已完成阶段会保留。");});}
         else if(!"已完结".equals(b.optString("status"))){
-            button(c,"自动写到全书结束",true,()->start(false));button(c,"只执行下一步",false,()->start(true));
+            if(!FullBookReview.active(b)){button(c,"自动写到全书结束",true,()->start(false));button(c,"只执行下一步",false,()->start(true));}
+        }
+        if(Book.completed(b)==b.optInt("count")||b.has("fullReview")){
+            LinearLayout full=card();text(full,"完结后全书复审",20,INK,true);text(full,FullBookReview.progress(b),15,INK,false);
+            label("两遍逐章读取实际正文并核对跨章原句。自动修改只限有依据的小范围补丁，独立验证通过后应用；不能保证零漏洞。原稿与修改记录保留。");
+            if(!WritingService.running){if(FullBookReview.active(b)){button(full,"继续全书复审",true,()->startFullReview(false));button(full,"只复审下一步",false,()->startFullReview(true));}
+                else if(Book.completed(b)==b.optInt("count"))button(full,b.has("fullReview")?"新一轮全书复审":"开始全书复审",true,()->prepareFullReview());}
+            if(b.has("fullReview")){button(full,"查看全书复审报告与修改记录",false,()->{try{alert("全书复审记录",FullBookReview.report(selected()));}catch(Exception e){error(e);}});
+                if(!WritingService.running)button(full,"结束本轮并恢复复审前原稿",false,()->restoreFullReview());}
         }
         JSONObject ref=b.optJSONObject("reference");if(ref!=null){LinearLayout rc=card();text(rc,"参考书 · "+ref.optString("name"),18,INK,true);text(rc,"已分析 "+ref.getJSONArray("notes").length()+" / "+ref.getJSONArray("chunks").length()+" 段 · "+(ref.optString("profile").isEmpty()?"待完成创作指南":"创作指南已保存"),14,MUTED,false);}
         button(body,"作品要求与设定",false,()->details());
@@ -183,7 +191,7 @@ public final class MainActivity extends Activity {
             text(card,ChapterCatalog.state(b,i),13,MUTED,false);
             if(chapter!=null)button(card,"阅读与检查记录",false,()->chapter(index));
         }
-        if(!b.optString("audit").isEmpty()){LinearLayout report=card();text(report,"完结检查报告",20,INK,true);text(report,b.optString("audit"),15,INK,false).setTextIsSelectable(true);}
+        if(!b.optString("audit").isEmpty()){LinearLayout report=card();text(report,b.has("fullReview")?"生成阶段的完结报告（非本次全书复审）":"完结检查报告",20,INK,true);text(report,b.optString("audit"),15,INK,false).setTextIsSelectable(true);}
         JSONArray logs=b.optJSONArray("log");if(logs!=null&&logs.length()>0){LinearLayout l=card();text(l,"最近记录",18,INK,true);
             SimpleDateFormat f=new SimpleDateFormat("MM-dd HH:mm",Locale.CHINA);for(int i=logs.length()-1;i>=Math.max(0,logs.length()-6);i--){JSONObject row=logs.getJSONObject(i);text(l,f.format(new Date(row.optLong("time")))+"  "+row.optString("message"),13,MUTED,false);}}
     }
@@ -197,6 +205,13 @@ public final class MainActivity extends Activity {
              .setNegativeButton("取消",null).setPositiveButton("开始",(d,w)->{Intent i=new Intent(this,WritingService.class).putExtra("id",b.optString("id")).putExtra("single",single);startForegroundService(i);toast("写作任务已启动。");new Handler().postDelayed(()->{if(!isFinishing()&&page.isEmpty())show();},500);}).show();
         }catch(Exception e){error(e);}
     }
+    private void prepareFullReview(){if(!idle())return;try{JSONObject b=selected();new AlertDialog.Builder(this).setTitle("开始完结后全书复审")
+        .setMessage("将两遍逐章发送本书实际正文及必要设定到你配置的API。完整流程预计至少约 "+(b.optInt("count")*2)+" 次请求，修订验证及重试另计；共用本书调用上限，已用 "+b.optInt("calls")+" / "+b.optInt("budget")+" 次，按API账号计费。\n\n自动修改仅限有证据的小范围补丁，验证失败保留原稿。开始前在本机保留复审前正文与记忆，作品备份包含这些记录。不能保证零遗漏。")
+        .setNegativeButton("取消",null).setPositiveButton("建立备份并开始",(d,w)->{try{JSONObject current=selected();FullBookReview.prepare(current);store.save(current);show();startFullReview(false);}catch(Exception e){error(e);}}).show();}catch(Exception e){error(e);}}
+    private void startFullReview(boolean single){if(!idle())return;try{JSONObject b=selected();if(!FullBookReview.active(b))throw new Exception("没有待继续的全书复审。");if(settings.model().isEmpty()||settings.key().isEmpty())throw new Exception("请先配置模型和API Key。");startForegroundService(new Intent(this,WritingService.class).putExtra("id",b.optString("id")).putExtra("single",single));toast("全书复审已启动，共用本书API调用上限。");}catch(Exception e){error(e);}}
+    private void restoreFullReview(){if(!idle())return;new AlertDialog.Builder(this).setTitle("恢复复审前原稿")
+        .setMessage("将结束本轮复审，并用本轮开始前的备份恢复全部正文与故事记忆。复审后的正文修改会被替换，复审记录仍保留；如需保留两个版本，请先导出当前作品备份。")
+        .setNegativeButton("取消",null).setPositiveButton("恢复",(d,w)->{try{JSONObject b=selected();FullBookReview.cancelAndRestore(b);store.save(b);show();}catch(Exception e){error(e);}}).show();}
     private void budget(){if(!idle())return;try{JSONObject b=selected();EditText e=new EditText(this);e.setInputType(InputType.TYPE_CLASS_NUMBER);e.setText(""+b.optInt("budget"));
         AlertDialog d=new AlertDialog.Builder(this).setTitle("本书调用次数上限").setMessage("含重试；已用 "+b.optInt("calls")+" 次。这不是金额上限。请同时在火山方舟设置预算提醒或限额。").setView(e).setNegativeButton("取消",null).setPositiveButton("保存",null).create();
         d.setOnShowListener(v->d.getButton(-1).setOnClickListener(w->{try{int n=number(e,5,10000);if(n<b.optInt("calls"))throw new Exception("不能小于已使用次数。");b.put("budget",n);store.save(b);d.dismiss();show();}catch(Exception ex){error(ex);}}));d.show();
@@ -215,7 +230,7 @@ public final class MainActivity extends Activity {
         label(c.optString("beats"));TextView t=text(body,c.optString("text").isEmpty()?"本章尚未生成正文。":c.optString("text"),18,INK,false);t.setLineSpacing(dp(9),1.15f);t.setTextIsSelectable(true);
         if(c.has("qualityWarning"))label(c.optString("qualityWarning"));
         if(c.has("summaryWarning"))label(c.optString("summaryWarning"));
-        button(body,"查看本章检查与记忆",false,()->alert("检查记录",chapterChecks(c)));
+        button(body,"查看本章检查与记忆",false,()->{String extra="";try{JSONObject full=b.optJSONObject("fullReview");if(full!=null&&full.getJSONArray("records").length()>index)extra="\n\n全书复审记录（含未应用的修订方案）：\n"+full.getJSONArray("records").getJSONObject(index).toString(2);}catch(Exception ignored){}alert("检查记录",chapterChecks(c)+extra);});
         int last=-1;JSONArray all=b.getJSONArray("chapters");for(int i=0;i<all.length();i++)if(!all.getJSONObject(i).optString("text").isEmpty())last=i;
         if(last==index)button(body,"编辑本章",false,()->{if(idle())editChapter(index);});
         else if(!c.optString("text").isEmpty())label("已有后续正文，本章提供阅读。为保持后文连贯，请在备份后整理修订；当前编辑入口用于最近生成的一章。");
@@ -228,6 +243,7 @@ public final class MainActivity extends Activity {
             for(int i=0;i<attempts.length();i++){JSONObject a=attempts.getJSONObject(i);s.append("自动追加第").append(i+1).append("轮（").append("rewrite".equals(a.optString("mode"))?"重写":"定向修复").append("）：\n").append(a.has("audit")?a.getJSONObject("audit"):"稿件已保存，等待复检").append("\n\n");}
             if(recovery.has("selectedRound"))s.append("保留候选：").append(recovery.optInt("selectedRound")==0?"二次修订稿":"自动追加第"+recovery.optInt("selectedRound")+"轮稿件").append("\n\n");
         }
+        if(c.optBoolean("fullReviewApplied"))s.append("本章已应用全书复审的验证补丁；下方初检/复核记录针对复审前正文。全书复审验证：\n").append(c.optJSONObject("fullReviewCheck")).append("\n\n");
         if(c.has("qualityWarning"))s.append(c.optString("qualityWarning")).append("\n\n");
         if(c.has("reviewLimitations"))s.append("审校未完成记录：\n").append(c.optJSONObject("reviewLimitations")).append("\n\n");
         if(c.has("summaryWarning"))s.append(c.optString("summaryWarning")).append("\n\n");
@@ -248,11 +264,11 @@ public final class MainActivity extends Activity {
         c.remove("autoRecovery");c.remove("auditRecovery");c.remove("reviewLimitations");c.remove("finalReview");c.remove("qualityStatus");c.remove("qualityWarning");
         b.remove("textRecovery");
         if(approved)c.put("review",new JSONObject().put("issues",new JSONArray()).put("human",true)).put("revised",true).put("verified",new JSONObject().put("ok",true).put("issues",new JSONArray()).put("human",true));
-        b.put("status","已暂停").put("audit","");b.remove("reportRecovery");b.remove("auditSource");b.remove("auditWarning");b.remove("error");Book.log(b,approved?"用户人工确认最近章节":"用户修改最近章节，等待重新审校");store.save(b);go("工作台");
+        FullBookReview.invalidate(b);b.put("status","已暂停").put("audit","");b.remove("reportRecovery");b.remove("auditSource");b.remove("auditWarning");b.remove("error");Book.log(b,approved?"用户人工确认最近章节":"用户修改最近章节，等待重新审校");store.save(b);go("工作台");
     }catch(Exception ex){error(ex);}}
     private void exports(){try{
-        JSONObject b=selected();new AlertDialog.Builder(this).setTitle("导出与备份").setItems(new String[]{"导出 TXT 正文","导出 Markdown 正文","备份整个作品（含设定与进度 JSON）"},(d,which)->{
-            try{JSONObject latest=selected();if(which==2&&WritingService.running){toast("请先暂停，再备份完整作品。");return;}
+        JSONObject b=selected();new AlertDialog.Builder(this).setTitle("导出与备份").setItems(new String[]{"导出 TXT 正文","导出 Markdown 正文","备份整个作品（含设定与进度 JSON）","导出 EPUB（可选图片封面，自动添加书名）"},(d,which)->{
+            try{if(which==3){chooseEpubCover();return;}JSONObject latest=selected();if(which==2&&WritingService.running){toast("请先暂停，再备份完整作品。");return;}
                 String name=latest.optString("title").replaceAll("[\\\\/:*?\"<>|]","_");if(name.length()>60)name=name.substring(0,60);
                 // Keep potentially large documents off savedInstanceState/Binder.
                 File file=new File(getCacheDir(),"export-"+UUID.randomUUID()+".tmp");String data=which==2?latest.toString(2):Book.export(latest,which==1);
@@ -261,7 +277,12 @@ public final class MainActivity extends Activity {
             }catch(Exception e){error(e);}
         }).show();
     }catch(Exception e){error(e);}}
+    private void chooseEpubCover(){if(!idle())return;try{epubBookId=selected().getString("id");new AlertDialog.Builder(this).setTitle("EPUB封面")
+        .setMessage("可选择一张图片作为封面，应用会在本机自动将当前作品名称排版到图片上。图片会居中裁剪为竖版，原图不修改；不会上传图片，不调用模型。")
+        .setNegativeButton("取消",(d,w)->epubBookId=null).setNeutralButton("不使用封面",(d,w)->exportEpub(null)).setPositiveButton("选择图片并添加书名",(d,w)->{Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT).setType("image/*").addCategory(Intent.CATEGORY_OPENABLE);startActivityForResult(i,105);}).show();}catch(Exception e){error(e);}}
+    private void exportEpub(Uri cover){final String id=epubBookId;epubBookId=null;if(id==null)return;toast("正在生成EPUB与封面…");new Thread(()->{File file=null;try{JSONObject b=store.load(id);byte[] image=cover==null?null:EpubCover.create(this,cover,b.optString("title"));file=File.createTempFile("epub-export-",".epub",getCacheDir());try(OutputStream out=new FileOutputStream(file)){EpubExport.write(b,out,image);}String name=b.optString("title").replaceAll("[\\\\/:*?\"<>|]","_");if(name.length()>60)name=name.substring(0,60);final String title=name,exported=file.getAbsolutePath();runOnUiThread(()->{if(isFinishing()||isDestroyed()){new File(exported).delete();return;}pendingExport=exported;Intent i=new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("application/epub+zip").putExtra(Intent.EXTRA_TITLE,title+".epub");startActivityForResult(i,101);});}catch(Exception e){if(file!=null)file.delete();runOnUiThread(()->error(e));}},"mozhou-epub").start();}
     @Override protected void onActivityResult(int request,int result,Intent data){super.onActivityResult(request,result,data);
+        if(request==105){if(result==RESULT_OK&&data!=null)exportEpub(data.getData());else epubBookId=null;return;}
         if(request==101){String path=pendingExport;pendingExport=null;if(result!=RESULT_OK||data==null||path==null){if(path!=null)new File(path).delete();return;}
             new Thread(()->{try(InputStream in=new FileInputStream(path);OutputStream out=getContentResolver().openOutputStream(data.getData(),"wt")){if(out==null)throw new IOException("无法写入目标文件");byte[] buf=new byte[8192];int n;while((n=in.read(buf))!=-1)out.write(buf,0,n);runOnUiThread(()->toast("导出成功"));}
             catch(Exception e){runOnUiThread(()->error(e));}finally{new File(path).delete();}},"mozhou-export").start();
