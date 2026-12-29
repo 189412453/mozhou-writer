@@ -35,7 +35,7 @@ public final class ReferenceBook {
         if(value.length()>MAX_CHARS)throw new Exception("正文超过300万字，请拆分后导入。");
         if(value.indexOf('\u0000')>=0)throw new Exception("文件不是可读取的文本，请转换为 UTF-8 TXT 后导入。");
         JSONObject result=new JSONObject().put("name",name).put("chars",value.length()).put("chunks",split(value)).put("notes",new JSONArray()).put("profile","");
-        validate(result);return result;
+        ReferenceAnalysis.initialize(result);validate(result);return result;
     }
     private static JSONArray split(String value){
         JSONArray chunks=new JSONArray();int start=0;
@@ -75,6 +75,7 @@ public final class ReferenceBook {
         if(r.optString("overview").length()>5000)throw new Exception("参考书累计分析过长。");
         if(r.optString("profile").length()>6000)throw new Exception("参考书创作特征过长。");
         if(!r.optString("profile").isEmpty()&&notes.length()!=chunks.length())throw new Exception("参考书分析尚未完整。");
+        ReferenceAnalysis.validate(r);
     }
     private static Document xml(byte[] data)throws Exception {
         DocumentBuilderFactory f=DocumentBuilderFactory.newInstance();f.setNamespaceAware(true);f.setExpandEntityReferences(false);
