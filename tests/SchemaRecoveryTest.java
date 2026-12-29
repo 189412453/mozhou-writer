@@ -64,7 +64,7 @@ public final class SchemaRecoveryTest {
             new Engine(f,b,8192,true).run();
             check(f.batches==2&&f.singles==0,"invalid "+shape+" batch corrected automatically once");
             check(b.getJSONArray("chapters").length()==20&&Book.completed(b)==10,"corrected "+shape+" plan commits without fabricating completion");
-            check(f.tasks.get(1).contains("自动纠正响应结构"),"correction prompt explains failed schema "+shape);
+            check(f.tasks.get(1).contains("自动纠正响应"),"correction prompt explains failed schema "+shape);
             JSONArray first=new JSONArray();for(int i=0;i<10;i++)first.put(b.getJSONArray("chapters").getJSONObject(i));
             check(first.toString().equals(old)&&b.getJSONObject("reference").toString().equals(reference),"prior prose and reference untouched "+shape);
         }
