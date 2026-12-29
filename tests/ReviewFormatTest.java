@@ -64,12 +64,12 @@ public final class ReviewFormatTest {
         }
         for(String shape:new String[]{"emptyObject","primitive","falseEmpty","missingOk","missingIssues","oversized","deep","malformed"}){
             JSONObject b=fixture("recheck");String original=oldChapters(b),draft=b.getJSONArray("chapters").getJSONObject(86).getString("text");Model f=new Model(b,"recheck",shape);
-            try{new Engine(f,b,8192,false).run();throw new AssertionError("invalid response committed "+shape);}catch(Exception e){check(e.getMessage().contains("连续两次"),"finite invalid retry "+shape);}
+            new Engine(f,b,8192,false).run();check(f.special==3,"invalid review receives one final compact retry "+shape);
             JSONObject c=b.getJSONArray("chapters").getJSONObject(86);
-            check(f.special==2&&!c.has("recheck")&&Book.completed(b)==86,"invalid audit not submitted or passed "+shape);
+            check(c.getJSONObject("recheck").optBoolean("incomplete")&&!c.getJSONObject("recheck").getBoolean("ok")&&Book.completed(b)==87&&"unchecked".equals(c.optString("qualityStatus")),"invalid review recorded as incomplete, never passed "+shape);
             check(oldChapters(b).equals(original)&&c.getString("text").equals(draft),"existing text unchanged after rejection "+shape);
             b=new JSONObject(f.saved.toString());Model resumed=new Model(b,"recheck","objects");new Engine(resumed,b,8192,false).run();
-            check(Book.completed(b)==87&&resumed.drafts==0&&resumed.revisions==0,"serialized blocked chapter resumes audit only "+shape);
+            check(Book.completed(b)==87&&resumed.drafts==0&&resumed.revisions==0&&resumed.special==0,"serialized completed chapter does not regenerate a failed review "+shape);
         }
         JSONObject b=fixture("recheck");b.put("budget",1);Model f=new Model(b,"recheck","primitive");
         try{new Engine(f,b,8192,false).run();throw new AssertionError("budget bypassed");}catch(Exception e){check(e.getMessage().equals("budget limit"),"format correction obeys budget");}
